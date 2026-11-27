@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cdbot · Bảng theo dõi</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --ring: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.04);
+  --long: #257de0; --short: #f47230; --flat: #00b894; --contra: #6a4ce2;
+  --neg: #ec4647; --track: #cce3fd;
+  --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d; --good-text: #006c10;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --ring: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.05);
+    --long: #338ced; --short: #e76624; --flat: #00a888; --contra: #9887ef;
+    --neg: #eb6263; --track: #0e3d7e; --good-text: #53c556;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; padding: 16px 20px 4px; }
+header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+.muted { color: var(--ink-2); }
+.small { font-size: 12px; }
+main { padding: 8px 20px 40px; display: grid; gap: 16px; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+.card h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+.card h3 { font-size: 13px; margin: 14px 0 6px; font-weight: 600; }
+#banner { display: none; margin: 0 20px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--critical); }
+#banner.show { display: block; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.kpi .label { font-size: 12px; color: var(--ink-2); }
+.kpi .value { font-size: 24px; font-weight: 600; margin: 2px 0; }
+.kpi .sub { font-size: 12px; color: var(--ink-2); }
+.two { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+#feed { max-height: 78vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.item { all: unset; display: block; cursor: pointer; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--ring); }
+.item:hover { background: var(--wash); }
+.item:focus-visible { outline: 2px solid var(--long); }
+.item.sel { border-color: var(--ink); background: var(--wash); }
+.row { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 999px; font-size: 12px;
+  border: 1px solid var(--ring); white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.chip.strong { font-weight: 600; }
+.bad { border-color: var(--critical); }
+.okc { border-color: var(--good); }
+.empty { color: var(--ink-2); padding: 24px 0; text-align: center; }
+.chat { display: flex; flex-direction: column; gap: 10px; }
+.bubble { max-width: 82%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--ring); border-left-width: 4px; }
+.bubble.left { align-self: flex-start; border-left-color: var(--long); }
+.bubble.right { align-self: flex-end; border-left-color: var(--short); }
+.bubble.center { align-self: center; border-left-color: var(--contra); }
+.bubble.risk { align-self: center; border-left-color: var(--ink-2); }
+.bubble.judge { align-self: stretch; max-width: none; border: 2px solid var(--ink); }
+.bubble .who { font-weight: 600; font-size: 13px; }
+.bubble p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.meter { display: inline-block; width: 90px; height: 8px; border-radius: 999px; background: var(--track); overflow: hidden; vertical-align: middle; }
+.meter > span { display: block; height: 100%; background: var(--long); border-radius: 999px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; }
+.kv dt { color: var(--ink-2); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink-2); font-weight: 500; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; }
+tr.click { cursor: pointer; }
+tr.click:hover { background: var(--wash); }
+details summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin-top: 6px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--wash); padding: 8px; border-radius: 6px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
+@media (max-width: 520px) { .charts { grid-template-columns: 1fr; } main, header { padding-left: 16px; padding-right: 16px; } }
+.chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart text { fill: var(--ink-2); font-size: 11px; }
+.chart .ink { fill: var(--ink); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend i.line { height: 2px; width: 14px; border-radius: 1px; vertical-align: 3px; }
+.hit:hover, .hit:focus { opacity: .8; outline: none; }
+#tip { position: fixed; pointer-events: none; z-index: 10; display: none; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--ring); border-radius: 8px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+#tip b { display: block; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>cdbot · Bảng theo dõi tranh luận</h1>
+  <span id="updated" class="muted small">đang tải…</span>
+</header>
+<div id="banner" role="alert"></div>
+<main>
+  <section class="kpis" id="kpis" aria-label="Chỉ số chính"></section>
+  <section class="two">
+    <div class="card"><h2>Các cuộc tranh luận (mới nhất trước)</h2><div id="feed"></div></div>
+    <div class="card" id="detail"><div class="empty">Chọn một cuộc tranh luận bên trái để xem chi tiết.</div></div>
+  </section>
+  <section class="charts" id="charts"></section>
+  <section class="card"><h2>Vị thế</h2><div id="positions"></div></section>
+</main>
+<div id="tip" role="tooltip"></div>
+<script>
+"use strict";
+// All data (LLM text included) goes into the DOM as text nodes / textContent only.
+const SVGNS = "http://www.w3.org/2000/svg";
+const REFRESH_MS = 15000;
+let TZ = "Asia/Ho_Chi_Minh";
+let selected = null;
+const last = {};  // section -> JSON string last rendered: unchanged data is not re-rendered (keeps scroll, open <details>)
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) n.setAttribute(k, v);
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) n.append(c instanceof Node ? c : String(c));
+  return n;
+}
+function sv(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined) n.setAttribute(k, v);
+  for (const c of kids.flat()) if (c !== null && c !== undefined) n.append(c instanceof Node ? c : String(c));
+  return n;
+}
+const isNum = v => typeof v === "number" && isFinite(v);
+const fmt = (v, d = 2) => isNum(v) ? v.toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d}) : "—";
+const signed = (v, d = 2) => isNum(v) ? (v > 0 ? "+" : "") + fmt(v, d) : "—";
+const price = v => isNum(v) ? v.toLocaleString("en-US", {maximumFractionDigits: 6}) : "—";
+const pct = (v, d = 0) => isNum(v) ? (v * 100).toFixed(d) + "%" : "—";
+function when(ms, withDate = true) {
+  if (!isNum(ms)) return "—";
+  const o = {timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false};
+  if (withDate) Object.assign(o, {day: "2-digit", month: "2-digit"});
+  return new Intl.DateTimeFormat("vi-VN", o).format(new Date(ms));
+}
+const rate = r => !r || !r.n ? "n=0 · chưa có dữ liệu" : `${r.k ?? r.wins}/${r.n} · CI 95% ${pct(r.ci[0])}–${pct(r.ci[1])}`;
+
+const ACTION = {long: ["LONG ▲", "var(--long)"], short: ["SHORT ▼", "var(--short)"], flat: ["FLAT ■", "var(--flat)"]};
+const ROLE = {
+  bull: ["Phe Mua (Bull)", "left"], bear: ["Phe Bán (Bear)", "right"],
+  bull_rebuttal: ["Bull phản biện", "left"], bear_rebuttal: ["Bear phản biện", "right"],
+  contrarian: ["Góc nhìn ngược (Contrarian)", "center"], risk: ["Quản lý rủi ro", "risk"], judge: ["Trọng tài (Judge)", "judge"],
+};
+const REASON = {
+  ok: "chấp nhận", flat: "đứng ngoài", killed: "công tắc dừng đang bật", stale: "dữ liệu thị trường cũ",
+  bad_market_data: "dữ liệu thị trường lỗi", max_positions: "đã đủ số vị thế tối đa",
+  symbol_has_position: "cặp này đang có vị thế", bad_decision: "quyết định không hợp lệ",
+  bad_sl_side: "SL sai phía", sl_too_tight: "SL quá sát", sl_too_wide: "SL quá xa", rr_too_low: "tỉ lệ R:R quá thấp",
+  no_budget: "hết ngân sách lỗ trong ngày", size_below_min: "khối lượng dưới mức tối thiểu",
+  leverage_exceeded: "vượt đòn bẩy tối đa",
+};
+const reasonText = r => REASON[r] ? `${REASON[r]} (${r})` : (r || "?");
+const CLOSE = {tp: "chốt lời (TP)", sl: "cắt lỗ (SL)", time: "hết thời hạn"};
+function triggerText(t) {
+  if (!t) return "?";
+  if (t === "4h") return "Nến 4h đóng";
+  const [tf, why] = t.split(":");
+  const m = {ema_cross: "EMA cắt nhau", swing_break_high: "phá đỉnh", swing_break_low: "phá đáy"};
+  if (!why) return t;
+  if (why.startsWith("rsi=")) return `${tf} · RSI=${why.slice(4)}`;
+  if (why.startsWith("volume=")) return `${tf} · khối lượng ${why.slice(7)}`;
+  return `${tf} · ${m[why] || why}`;
+}
+const actionChip = a => ACTION[a]
+  ? el("span", {class: "chip strong"}, dotOf(ACTION[a][1]), ACTION[a][0]) : el("span", {class: "chip"}, "—");
+function dotOf(color) { const d = el("span", {class: "dot"}); d.style.background = color; return d; }
+function meter(v) {
+  const m = el("span", {class: "meter", role: "meter", "aria-valuemin": 0, "aria-valuemax": 1, "aria-valuenow": isNum(v) ? v : 0});
+  const f = el("span"); f.style.width = (isNum(v) ? Math.max(0, Math.min(1, v)) * 100 : 0) + "%"; m.append(f);
+  return el("span", {}, m, " ", pct(v));
+}
+const dirText = v => v === 1 || v === true ? "đúng" : v === 0 || v === false ? "sai" : "—";
+function outcomeText(d) {
+  if (d.position) return d.position.status === "open" ? "vị thế đang mở"
+    : `PnL ${signed(d.position.pnl, 4)} · ${CLOSE[d.position.close_reason] || d.position.close_reason || ""}`;
+  if (d.score) return d.score.first_touch === "unscorable" ? "không chấm được"
+    : `chạm trước: ${d.score.first_touch} · hướng 1h ${dirText(d.score.dir_1h)}, 4h ${dirText(d.score.dir_4h)}, horizon ${dirText(d.score.dir_h)}`;
+  return null;
+}
+
+// ---------- tooltip ----------
+const tipEl = document.getElementById("tip");
+function showTip(x, y, lines) {
+  tipEl.replaceChildren(el("b", {}, lines[0]), ...lines.slice(1).map(l => el("div", {class: "muted"}, l)));
+  tipEl.style.display = "block";
+  const r = tipEl.getBoundingClientRect();
+  tipEl.style.left = Math.min(x + 12, innerWidth - r.width - 8) + "px";
+  tipEl.style.top = Math.max(8, y - r.height - 12) + "px";
+}
+const hideTip = () => { tipEl.style.display = "none"; };
+function tip(node, lines) {
+  node.setAttribute("tabindex", "0");
+  node.classList.add("hit");
+  node.addEventListener("pointermove", e => showTip(e.clientX, e.clientY, lines));
+  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("focus", () => { const r = node.getBoundingClientRect(); showTip(r.right, r.top, lines); });
+  node.addEventListener("blur", hideTip);
+  return node;
+}
+
+// ---------- KPIs ----------
+function kpi(label, value, sub, extra) {
+  return el("div", {class: "card kpi"}, el("div", {class: "label"}, label), el("div", {class: "value"}, extra || "", value),
+    el("div", {class: "sub"}, sub));
+}
+function renderKpis(s) {
+  TZ = s.tz || TZ;
+  const hb = s.heartbeat, t = s.today;
+  const alive = el("span", {}, dotOf(hb.alive ? "var(--good)" : "var(--critical)"), " ");
+  document.getElementById("kpis").replaceChildren(
+    kpi("Số dư giả lập (USDT)", fmt(s.balance), `ban đầu ${fmt(s.initial_balance)}`),
+    kpi("PnL ròng (USDT)", signed(s.net_pnl, 4), "đã trừ phí và funding, lệnh đã đóng"),
+    kpi("PnL hôm nay (USDT)", signed(t.pnl, 4), `sàn ngày ${signed(t.floor)} · còn ${fmt(t.budget)} ngân sách rủi ro`),
+    kpi("Tỉ lệ thắng", s.win.n ? pct(s.win.rate) : "—", rate(s.win)),
+    kpi("Độ chính xác dự đoán (horizon)", s.accuracy.n ? pct(s.accuracy.rate) : "—", rate(s.accuracy)),
+    kpi("Tranh luận hôm nay", String(s.debates_today.total), `lỗi: ${s.debates_today.failed}`),
+    kpi("Trạng thái bot", hb.alive ? "Đang chạy" : "Có thể đã dừng",
+      hb.last_ms ? `heartbeat ${hb.age_s} giây trước` : "chưa có heartbeat", alive),
+    kpi("Vị thế đang mở", String(s.open_positions), `tối đa ${s.max_positions}`),
+  );
+}
+
+// ---------- feed ----------
+function renderFeed(list) {
+  const box = document.getElementById("feed"), top = box.scrollTop;
+  if (!list.length) { box.replaceChildren(el("div", {class: "empty"}, "Chưa có dữ liệu — bot chưa tranh luận lần nào.")); return; }
+  box.replaceChildren(...list.map(d => {
+    const risk = d.risk ? el("span", {class: "chip " + (d.risk.ok ? "okc" : d.risk.reason === "flat" ? "" : "bad")},
+      "RiskGuard: " + (d.risk.ok ? "chấp nhận" : reasonText(d.risk.reason))) : null;
+    const out = outcomeText(d);
+    const b = el("button", {class: "item" + (d.id === selected ? " sel" : ""), type: "button", "data-id": d.id},
+      el("div", {class: "row"}, el("b", {}, d.symbol), el("span", {class: "muted small"}, when(d.ts)),
+        el("span", {class: "chip"}, triggerText(d.trigger))),
+      el("div", {class: "row", style: "margin-top:4px"},
+        d.status === "ok" ? actionChip(d.action) : el("span", {class: "chip bad strong"}, "✕ lỗi"),
+        d.status === "ok" ? el("span", {class: "small muted"}, "tin cậy " + pct(d.confidence)) : null, risk),
+      out ? el("div", {class: "small muted", style: "margin-top:4px"}, "Kết quả: " + out) : null,
+      d.status !== "ok" && d.error ? el("div", {class: "small muted", style: "margin-top:4px"}, d.error) : null);
+    b.addEventListener("click", () => select(d.id));
+    return b;
+  }));
+  box.scrollTop = top;
+}
+function select(id) {
+  selected = id;
+  history.replaceState(null, "", "#d=" + id);
+  for (const b of document.querySelectorAll("#feed .item")) b.classList.toggle("sel", Number(b.dataset.id) === id);
+  loadDetail(true);
+}
+
+// ---------- detail ----------
+function dl(pairs) {
+  return el("dl", {class: "kv"}, ...pairs.filter(p => p).map(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
+}
+function bubble(t) {
+  const [name, side] = ROLE[t.role] || [t.role, "center"];
+  const o = t.output || {};
+  const head = el("div", {class: "row"}, el("span", {class: "who"}, name),
+    t.model ? el("span", {class: "small muted"}, t.model) : null,
+    t.attempts > 1 ? el("span", {class: "chip"}, `${t.attempts} lần thử`) : null);
+  const b = el("div", {class: "bubble " + side}, head);
+  if (t.error && !t.output) { b.append(el("p", {}, "Lỗi: " + t.error)); return b; }
+  if (t.role === "risk") {
+    b.append(el("div", {class: "scroll"}, el("table", {},
+      el("tr", {}, el("th", {}, ""), el("th", {class: "num"}, "SL đề xuất"), el("th", {class: "num"}, "TP đề xuất")),
+      el("tr", {}, el("td", {}, "Nếu LONG"), el("td", {class: "num"}, price(o.stop_loss_long)), el("td", {class: "num"}, price(o.take_profit_long))),
+      el("tr", {}, el("td", {}, "Nếu SHORT"), el("td", {class: "num"}, price(o.stop_loss_short)), el("td", {class: "num"}, price(o.take_profit_short))))),
+      el("p", {}, o.notes || ""));
+    return b;
+  }
+  if (t.role === "judge") {
+    b.append(el("div", {class: "row", style: "margin:6px 0"}, actionChip(o.action), el("span", {class: "small"}, "tin cậy "), meter(o.confidence)));
+    return b;  // the full Decision card follows the chat
+  }
+  head.append(actionChip(o.stance), meter(o.confidence));
+  b.append(el("p", {}, o.argument || ""));
+  return b;
+}
+function renderDetail(d) {
+  const box = document.getElementById("detail");
+  const kids = [el("h2", {}, `#${d.id} · ${d.symbol} · ${when(d.ts)}`),
+    el("div", {class: "row"}, el("span", {class: "chip"}, triggerText(d.trigger)),
+      el("span", {class: "chip " + (d.status === "ok" ? "okc" : "bad")}, d.status === "ok" ? "hoàn tất" : "lỗi"),
+      el("span", {class: "small muted"}, `${fmt((d.duration_ms || 0) / 1000, 1)} giây`))];
+  if (d.status !== "ok") kids.push(el("p", {class: "chip bad", style: "white-space:normal;padding:6px 10px"}, "Lỗi: " + (d.error || "?")));
+  const said = d.transcript || [];  // already in speaking order (ROLE_ORDER, rebuttals repeated per round)
+  kids.push(el("h3", {}, "Diễn biến tranh luận"),
+    said.length ? el("div", {class: "chat"}, said.map(bubble)) : el("div", {class: "empty"}, "Không có lời thoại."));
+  const dec = d.decision;
+  if (dec) kids.push(el("h3", {}, "Quyết định của trọng tài"), el("div", {class: "bubble judge"}, dl([
+    ["Hành động", actionChip(dec.action)], ["Độ tin cậy", meter(dec.confidence)],
+    ["Giá tham chiếu", price(d.decision_price)], ["Cắt lỗ (SL)", price(dec.stop_loss)], ["Chốt lời (TP)", price(dec.take_profit)],
+    ["Thời hạn", `${dec.horizon_hours ?? "—"} giờ`],
+    ["Lý do chính", el("ul", {style: "margin:0;padding-left:18px"}, (dec.key_reasons || []).map(r => el("li", {}, r)))],
+    ["Vô hiệu khi", dec.invalidation || "—"]])));
+  if (d.status === "ok") {
+    const r = d.risk, it = (r && r.intent) || {};
+    kids.push(el("h3", {}, "RiskGuard"), !r ? el("div", {class: "muted"}, "Chưa có kết quả kiểm tra.") : dl([
+      ["Kết quả", r.reason === "flat" ? el("span", {class: "chip"}, "không vào lệnh: " + reasonText(r.reason))
+        : el("span", {class: "chip " + (r.ok ? "okc" : "bad")}, r.ok ? "✓ chấp nhận" : "✕ " + reasonText(r.reason))],
+      r.intent && ["Chiều", it.side], r.intent && ["Khối lượng (qty)", price(it.qty)], r.intent && ["Giá vào dự kiến", price(it.entry_est)],
+      r.intent && ["SL / TP", `${price(it.stop_loss)} / ${price(it.take_profit)}`],
+      r.intent && ["Lỗ tối đa dự kiến (worst_case)", fmt(it.worst_case, 4) + " USDT"]]));
+  }
+  for (const p of d.positions || []) kids.push(el("h3", {}, "Vị thế liên quan"), dl([
+    ["Trạng thái", p.status === "open" ? "đang mở" : "đã đóng"], ["Chiều · khối lượng", `${p.side} · ${price(p.qty)}`],
+    ["Giá vào → giá ra", `${price(p.entry_price)} → ${price(p.exit_price)}`], ["SL / TP", `${price(p.stop_loss)} / ${price(p.take_profit)}`],
+    ["Mở lúc · hết hạn", `${when(p.opened_at)} · ${when(p.expires_at)}`], p.closed_at && ["Đóng lúc", when(p.closed_at)],
+    ["Phí · funding", `${fmt(p.fees, 4)} · ${signed(p.funding, 4)}`], ["PnL ròng", signed(p.pnl, 4)],
+    ["Lý do đóng", CLOSE[p.close_reason] || p.close_reason || "—"]]));
+  if (d.score) kids.push(el("h3", {}, "Chấm điểm dự đoán"), dl([
+    ["Đúng hướng sau 1h", dirText(d.score.dir_1h)], ["Đúng hướng sau 4h", dirText(d.score.dir_4h)],
+    ["Đúng hướng sau horizon", dirText(d.score.dir_h)], ["SL/TP chạm trước", d.score.first_touch || "—"]]));
+  else if (d.status === "ok") kids.push(el("p", {class: "small muted"}, "Chưa đến hạn chấm điểm dự đoán."));
+  kids.push(el("details", {}, el("summary", {}, "Dữ liệu thị trường đưa cho AI (features)"), el("pre", {}, d.features_text || "")));
+  box.replaceChildren(...kids);
+}
+async function loadDetail(force) {
+  if (selected === null) return;
+  try {
+    const d = await getJSON("/api/debates/" + selected);
+    if (force || changed("detail", d)) { last.detail = JSON.stringify(d); renderDetail(d); }
+  } catch (e) {
+    document.getElementById("detail").replaceChildren(el("div", {class: "empty"}, "Không tải được chi tiết: " + e.message));
+  }
+}
+
+// ---------- charts ----------
+const W = 440, PAD = {l: 46, r: 16, t: 12, b: 26};
+function niceTicks(lo, hi, n = 4) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const out = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toFixed(10));
+  if (out[out.length - 1] < hi) out.push(out[out.length - 1] + step);
+  return out;
+}
+const tickFmt = v => Math.abs(v) >= 10000 ? (v / 1000).toFixed(0) + "K" : String(+v.toFixed(4));
+function yAxis(g, ticks, y, x0, x1) {
+  for (const t of ticks) {
+    g.append(sv("line", {x1: x0, x2: x1, y1: y(t), y2: y(t), stroke: t === 0 ? "var(--axis)" : "var(--grid)", "stroke-width": 1}));
+    g.append(sv("text", {x: x0 - 6, y: y(t) + 4, "text-anchor": "end"}, tickFmt(t)));
+  }
+}
+function tableView(head, rows) {
+  return el("details", {}, el("summary", {}, "Bảng số liệu"), el("div", {class: "scroll"}, el("table", {},
+    el("tr", {}, head.map((h, i) => el("th", {class: i ? "num" : null}, h))),
+    rows.map(r => el("tr", {}, r.map((c, i) => el("td", {class: i ? "num" : null}, c)))))));
+}
+function chartCard(title, sub, legend, body, table) {
+  return el("div", {class: "card chart"}, el("h2", {}, title), sub ? el("div", {class: "small muted", style: "margin:-6px 0 8px"}, sub) : null,
+    legend ? el("div", {class: "legend"}, legend.map(([name, color, line]) => {
+      const i = el("i", {class: line ? "line" : null}); i.style.background = color; return el("span", {}, i, name); })) : null,
+    body || el("div", {class: "empty"}, "Chưa có dữ liệu"), body ? table : null);
+}
+function hbarPath(x0, y, w, h, r = 4) {  // square at the baseline (x0), rounded data-end
+  if (w <= 0) return "";
+  r = Math.min(r, w, h / 2);
+  return `M${x0},${y}H${x0 + w - r}Q${x0 + w},${y} ${x0 + w},${y + r}V${y + h - r}Q${x0 + w},${y + h} ${x0 + w - r},${y + h}H${x0}Z`;
+}
+function vbarPath(x, base, w, top, r = 4) {  // grows from base toward top (either direction)
+  const h = Math.abs(base - top); if (h <= 0) return "";
+  r = Math.min(r, h, w / 2); const up = top < base, s = up ? 1 : -1;
+  return `M${x},${base}V${top + s * r}Q${x},${top} ${x + r},${top}H${x + w - r}Q${x + w},${top} ${x + w},${top + s * r}V${base}Z`;
+}
+
+function equityChart(eq) {
+  if (!eq.length) return chartCard("Đường vốn (PnL ròng cộng dồn)", null, null, null);
+  const H = 220, pts = [{ts: eq[0].ts, cum: 0, start: true}, ...eq];
+  const t0 = pts[0].ts, t1 = Math.max(pts[pts.length - 1].ts, t0 + 1);
+  const ticks = niceTicks(Math.min(0, ...pts.map(p => p.cum)), Math.max(0, ...pts.map(p => p.cum)));
+  const x = t => PAD.l + (t - t0) / (t1 - t0) * (W - PAD.l - PAD.r);
+  const y = v => PAD.t + (ticks[ticks.length - 1] - v) / (ticks[ticks.length - 1] - ticks[0]) * (H - PAD.t - PAD.b);
+  const svg = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Đường vốn"});
+  yAxis(svg, ticks, y, PAD.l, W - PAD.r);
+  svg.append(sv("text", {x: PAD.l, y: H - 6}, when(t0)), sv("text", {x: W - PAD.r, y: H - 6, "text-anchor": "end"}, when(t1)));
+  const d = pts.map((p, i) => `${i ? "L" : "M"}${x(p.ts).toFixed(1)},${y(p.cum).toFixed(1)}`).join("");
+  svg.append(sv("path", {d: d + `L${x(pts[pts.length - 1].ts)},${y(0)}L${x(t0)},${y(0)}Z`, fill: "var(--long)", "fill-opacity": .1}),
+    sv("path", {d, fill: "none", stroke: "var(--long)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+  const lastP = pts[pts.length - 1];
+  svg.append(sv("circle", {cx: x(lastP.ts), cy: y(lastP.cum), r: 4, fill: "var(--long)", stroke: "var(--surface)", "stroke-width": 2}),
+    sv("text", {x: x(lastP.ts) - 6, y: y(lastP.cum) - 8, "text-anchor": "end", class: "ink"}, signed(lastP.cum, 4)));
+  const cross = sv("line", {y1: PAD.t, y2: H - PAD.b, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden"});
+  const hit = sv("rect", {x: PAD.l, y: PAD.t, width: W - PAD.l - PAD.r, height: H - PAD.t - PAD.b, fill: "transparent"});
+  svg.append(cross, hit);
+  hit.addEventListener("pointermove", e => {
+    const r = svg.getBoundingClientRect(), mx = (e.clientX - r.left) * W / r.width;
+    const p = eq.reduce((a, b) => Math.abs(x(b.ts) - mx) < Math.abs(x(a.ts) - mx) ? b : a);
+    cross.setAttribute("x1", x(p.ts)); cross.setAttribute("x2", x(p.ts)); cross.setAttribute("visibility", "visible");
+    showTip(e.clientX, e.clientY, [signed(p.cum, 4) + " USDT cộng dồn", `${when(p.ts)} · ${p.symbol} · lệnh ${signed(p.pnl, 4)}`]);
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  return chartCard("Đường vốn (PnL ròng cộng dồn)", "USDT, theo thời điểm đóng lệnh", null, svg,
+    tableView(["Đóng lúc", "Cặp", "PnL lệnh", "Cộng dồn"], eq.map(p => [when(p.ts), p.symbol, signed(p.pnl, 4), signed(p.cum, 4)])));
+}
+
+function dailyChart(days) {
+  if (!days.length) return chartCard("PnL theo ngày so với sàn ngày", null, null, null);
+  const H = 220, vals = days.flatMap(d => [d.net, d.floor]);
+  const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
+  const y = v => PAD.t + (ticks[ticks.length - 1] - v) / (ticks[ticks.length - 1] - ticks[0]) * (H - PAD.t - PAD.b);
+  const band = (W - PAD.l - PAD.r) / days.length, bw = Math.min(24, band * 0.6);
+  const svg = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "PnL theo ngày"});
+  yAxis(svg, ticks, y, PAD.l, W - PAD.r);
+  days.forEach((d, i) => {
+    const cx = PAD.l + band * (i + .5);
+    const g = sv("g", {});
+    g.append(sv("rect", {x: cx - band / 2, y: PAD.t, width: band, height: H - PAD.t - PAD.b, fill: "transparent"}),
+      sv("path", {d: vbarPath(cx - bw / 2, y(0), bw, y(d.net)), fill: d.net >= 0 ? "var(--long)" : "var(--neg)"}),
+      sv("line", {x1: cx - bw / 2 - 4, x2: cx + bw / 2 + 4, y1: y(d.floor), y2: y(d.floor), stroke: "var(--ink)", "stroke-width": 2}));
+    tip(g, [signed(d.net, 4) + " USDT", `${d.day} · ${d.n} lệnh · sàn ${signed(d.floor)}`, d.reached ? "đã chạm sàn (hết ngân sách)" : "chưa chạm sàn"]);
+    svg.append(g);
+    if (days.length <= 10 || i % Math.ceil(days.length / 8) === 0) svg.append(sv("text", {x: cx, y: H - 6, "text-anchor": "middle"}, d.day.slice(5)));
+  });
+  return chartCard("PnL theo ngày so với sàn ngày", "USDT; vạch ngang đậm = sàn ngày (mức lỗ tối đa cho phép)",
+    [["Lãi", "var(--long)"], ["Lỗ", "var(--neg)"], ["Sàn ngày", "var(--ink)", true]], svg,
+    tableView(["Ngày", "Số lệnh", "PnL", "Sàn", "Chạm sàn"], days.map(d => [d.day, d.n, signed(d.net, 4), signed(d.floor), d.reached ? "có" : "không"])));
+}
+
+function intervalChart(rows, title, sub) {  // rows: [label, {k,n,rate,ci}]
+  const has = rows.filter(([, r]) => r && r.n);
+  if (!has.length) return chartCard(title, sub, null, null);
+  const rowH = 24, H = PAD.t + rows.length * rowH + 22, L = 110, x = v => L + v * (W - L - 50);
+  const svg = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title});
+  for (const t of [0, .25, .5, .75, 1]) svg.append(
+    sv("line", {x1: x(t), x2: x(t), y1: PAD.t - 4, y2: H - 20, stroke: t === .5 ? "var(--axis)" : "var(--grid)", "stroke-width": 1}),
+    sv("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, pct(t)));
+  rows.forEach(([label, r], i) => {
+    const cy = PAD.t + i * rowH + rowH / 2;
+    svg.append(sv("text", {x: L - 8, y: cy + 4, "text-anchor": "end"}, label));
+    if (!r || !r.n) { svg.append(sv("text", {x: x(0) + 4, y: cy + 4}, "n=0")); return; }
+    const g = sv("g", {});
+    g.append(sv("rect", {x: L, y: cy - rowH / 2, width: W - L, height: rowH, fill: "transparent"}),
+      sv("path", {d: hbarPath(x(0), cy - 6, x(r.rate) - x(0), 12), fill: "var(--long)", "fill-opacity": .85}),
+      sv("line", {x1: x(r.ci[0]), x2: x(r.ci[1]), y1: cy, y2: cy, stroke: "var(--ink)", "stroke-width": 1.5}),
+      sv("line", {x1: x(r.ci[0]), x2: x(r.ci[0]), y1: cy - 5, y2: cy + 5, stroke: "var(--ink)", "stroke-width": 1.5}),
+      sv("line", {x1: x(r.ci[1]), x2: x(r.ci[1]), y1: cy - 5, y2: cy + 5, stroke: "var(--ink)", "stroke-width": 1.5}),
+      sv("text", {x: Math.max(x(r.ci[1]), x(r.rate)) + 6, y: cy + 4, class: "ink"}, `${r.k}/${r.n}`));
+    tip(g, [pct(r.rate, 1) + " đúng", `${label} · ${r.k}/${r.n}`, `CI 95%: ${pct(r.ci[0], 1)}–${pct(r.ci[1], 1)}`]);
+    svg.append(g);
+  });
+  return chartCard(title, sub, null, svg,
+    tableView(["Nhóm", "Đúng", "Tổng", "Tỉ lệ", "CI 95%"], rows.map(([l, r]) => [l, r ? r.k : 0, r ? r.n : 0, r && r.n ? pct(r.rate, 1) : "—",
+      r && r.n ? `${pct(r.ci[0], 1)}–${pct(r.ci[1], 1)}` : "—"])));
+}
+
+function calibrationChart(cal, brier) {
+  const title = "Hiệu chỉnh độ tin cậy";
+  const sub = `Trục ngang: độ tin cậy của trọng tài · trục dọc: tỉ lệ chạm TP trước SL. Đường chéo = tin cậy đúng mức.${isNum(brier) ? " Brier = " + fmt(brier, 3) : ""}`;
+  if (!cal.length) return chartCard(title, sub, null, null);
+  const H = 260, x = v => PAD.l + v * (W - PAD.l - PAD.r), y = v => PAD.t + (1 - v) * (H - PAD.t - PAD.b);
+  const svg = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title});
+  for (const t of [0, .25, .5, .75, 1]) svg.append(
+    sv("line", {x1: PAD.l, x2: W - PAD.r, y1: y(t), y2: y(t), stroke: t ? "var(--grid)" : "var(--axis)", "stroke-width": 1}),
+    sv("text", {x: PAD.l - 6, y: y(t) + 4, "text-anchor": "end"}, pct(t)),
+    sv("text", {x: x(t), y: H - 6, "text-anchor": "middle"}, pct(t)));
+  svg.append(sv("line", {x1: x(0), y1: y(0), x2: x(1), y2: y(1), stroke: "var(--axis)", "stroke-width": 1}));
+  for (const c of cal) {
+    const g = sv("g", {});
+    g.append(sv("circle", {cx: x(c.conf), cy: y(c.hit), r: 12, fill: "transparent"}),
+      sv("circle", {cx: x(c.conf), cy: y(c.hit), r: 5, fill: "var(--long)", stroke: "var(--surface)", "stroke-width": 2}));
+    tip(g, [pct(c.hit) + " chạm TP", `tin cậy ${c.lo.toFixed(1)}–${c.hi.toFixed(1)} (TB ${pct(c.conf)})`, `n=${c.n}`]);
+    svg.append(g);
+  }
+  return chartCard(title, sub, null, svg,
+    tableView(["Nhóm tin cậy", "n", "Tin cậy TB", "Tỉ lệ TP"], cal.map(c => [`${c.lo.toFixed(1)}–${c.hi.toFixed(1)}`, c.n, pct(c.conf), pct(c.hit)])));
+}
+
+function mixChart(mix) {
+  const title = "Quyết định theo cặp", syms = Object.keys(mix);
+  const legend = [["Long", "var(--long)"], ["Short", "var(--short)"], ["Flat (đứng ngoài)", "var(--flat)"]];
+  if (!syms.length) return chartCard(title, null, null, null);
+  const rowH = 34, H = PAD.t + syms.length * rowH + 4, L = 80, bw = W - L - 10;
+  const svg = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title});
+  syms.forEach((s, i) => {
+    const m = mix[s], tot = m.long + m.short + m.flat, cy = PAD.t + i * rowH;
+    svg.append(sv("text", {x: L - 8, y: cy + 16, "text-anchor": "end"}, s));
+    let x0 = L;
+    for (const [a, color] of [["long", "var(--long)"], ["short", "var(--short)"], ["flat", "var(--flat)"]]) {
+      if (!m[a]) continue;
+      const w = m[a] / tot * bw, g = sv("g", {});
+      g.append(sv("rect", {x: x0, y: cy + 2, width: Math.max(0, w - 2), height: 24, rx: 4, fill: color}));
+      if (w > 30) g.append(sv("text", {x: x0 + 6, y: cy + 18, style: "fill:#fff;font-weight:600"}, String(m[a])));
+      tip(g, [`${m[a]} lần ${a}`, `${s} · ${pct(m[a] / tot)} trên ${tot}`]);
+      svg.append(g); x0 += w;
+    }
+  });
+  return chartCard(title, "Số lần trọng tài chọn mỗi hành động", legend, svg,
+    tableView(["Cặp", "Long", "Short", "Flat"], syms.map(s => [s, mix[s].long, mix[s].short, mix[s].flat])));
+}
+
+function rejectChart(rej) {
+  const title = "Lý do RiskGuard từ chối", rows = Object.entries(rej).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return chartCard(title, "(không tính các quyết định flat)", null, null);
+  const rowH = 26, H = PAD.t + rows.length * rowH + 4, L = 190, max = rows[0][1], x = v => L + v / max * (W - L - 40);
+  const svg = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": title});
+  rows.forEach(([r, n], i) => {
+    const cy = PAD.t + i * rowH, g = sv("g", {});
+    g.append(sv("text", {x: L - 8, y: cy + 16, "text-anchor": "end"}, REASON[r] || r),
+      sv("rect", {x: 0, y: cy, width: W, height: rowH, fill: "transparent"}),
+      sv("path", {d: hbarPath(L, cy + 5, x(n) - L, 14), fill: "var(--long)"}),
+      sv("text", {x: x(n) + 6, y: cy + 16, class: "ink"}, String(n)));
+    tip(g, [`${n} lần`, reasonText(r)]);
+    svg.append(g);
+  });
+  return chartCard(title, "(không tính các quyết định flat)", null, svg, tableView(["Lý do", "Số lần"], rows.map(([r, n]) => [reasonText(r), n])));
+}
+
+function renderCharts(s) {
+  const acc = s.accuracy, by = s.accuracy_by_action, H3 = [["1h", "1h"], ["4h", "4h"], ["horizon", "horizon"]];
+  const rows = [...H3.map(([k, l]) => ["Tất cả · " + l, acc[k]]),
+    ...["long", "short", "flat"].flatMap(a => H3.map(([k, l]) => [`${a} · ${l}`, by[a][k]]))];
+  document.getElementById("charts").replaceChildren(
+    equityChart(s.equity), dailyChart(s.daily),
+    intervalChart(rows, "Độ chính xác dự đoán hướng giá",
+      `Thanh = tỉ lệ đúng, gạch = khoảng tin cậy 95% (Wilson), vạch giữa = 50%. Đã chấm ${s.scored}, chờ chấm ${s.pending}, không chấm được ${s.unscorable}.`),
+    calibrationChart(s.calibration, s.brier), mixChart(s.decision_mix), rejectChart(s.rejections));
+}
+
+// ---------- positions ----------
+function posTable(head, rows, ids) {
+  if (!rows.length) return el("div", {class: "empty"}, "Chưa có dữ liệu");
+  return el("div", {class: "scroll"}, el("table", {},
+    el("tr", {}, head.map((h, i) => el("th", {class: i > 1 ? "num" : null}, h))),
+    rows.map((r, j) => {
+      const tr = el("tr", {class: ids[j] ? "click" : null, title: ids[j] ? "Xem cuộc tranh luận #" + ids[j] : null},
+        r.map((c, i) => el("td", {class: i > 1 ? "num" : null}, c)));
+      if (ids[j]) tr.addEventListener("click", () => { select(ids[j]); document.getElementById("detail").scrollIntoView({behavior: "smooth"}); });
+      return tr;
+    })));
+}
+function renderPositions(p) {
+  document.getElementById("positions").replaceChildren(
+    el("h3", {}, `Đang mở (${p.open.length})`),
+    posTable(["Cặp", "Chiều", "Khối lượng", "Giá vào", "SL", "TP", "Mở lúc", "Hết hạn"],
+      p.open.map(x => [x.symbol, x.side, price(x.qty), price(x.entry_price), price(x.stop_loss), price(x.take_profit), when(x.opened_at), when(x.expires_at)]),
+      p.open.map(x => x.debate_id)),
+    el("h3", {}, "Đã đóng gần đây"),
+    posTable(["Cặp", "Chiều", "Giá vào", "Giá ra", "PnL ròng", "Phí", "Funding", "Lý do", "Đóng lúc"],
+      p.closed.map(x => [x.symbol, x.side, price(x.entry_price), price(x.exit_price), signed(x.pnl, 4), fmt(x.fees, 4), signed(x.funding, 4),
+        CLOSE[x.close_reason] || x.close_reason || "—", when(x.closed_at)]),
+      p.closed.map(x => x.debate_id)));
+}
+
+// ---------- refresh loop ----------
+async function getJSON(url) {
+  const r = await fetch(url, {cache: "no-store"});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+const changed = (k, v) => last[k] !== JSON.stringify(v);
+async function refresh() {
+  const banner = document.getElementById("banner");
+  try {
+    const [s, feed, st, pos] = await Promise.all(["/api/summary", "/api/debates", "/api/stats", "/api/positions"].map(getJSON));
+    renderKpis(s);
+    if (selected === null && feed.length) selected = feed[0].id;
+    for (const [k, v, fn] of [["feed", feed, renderFeed], ["stats", st, renderCharts], ["pos", pos, renderPositions]])
+      if (changed(k, v)) { last[k] = JSON.stringify(v); fn(v); }
+    for (const b of document.querySelectorAll("#feed .item")) b.classList.toggle("sel", Number(b.dataset.id) === selected);
+    await loadDetail(false);
+    banner.classList.remove("show");
+    document.getElementById("updated").textContent = "cập nhật lúc " + when(Date.now(), false) + " · tự làm mới mỗi 15 giây";
+  } catch (e) {
+    banner.textContent = "Không tải được dữ liệu: " + e.message + " (giữ dữ liệu cũ, sẽ thử lại sau 15 giây)";
+    banner.classList.add("show");
+  }
+}
+const m = /^#d=(\d+)$/.exec(location.hash);
+if (m) selected = Number(m[1]);
+refresh();
+setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>

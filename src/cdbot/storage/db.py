@@ -39,10 +39,13 @@ def _bool(v):
 
 
 class DB:
-    def __init__(self, path):
+    def __init__(self, path, readonly: bool = False):
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path)
+        if readonly:  # for viewers of a live DB: never create the file, the folder or the schema
+            self.conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(path)
         self.conn.row_factory = sqlite3.Row
 
     def init(self) -> None:

@@ -89,3 +89,23 @@ def test_upsert_position_with_missing_id_inserts(tmp_path):
     p = _pos(id=42)
     assert db.upsert_position(p) == 42
     assert db.open_positions() == [p]
+
+
+def test_readonly_reads_but_never_writes_or_creates(tmp_path):
+    import sqlite3
+
+    import pytest
+    db = DB(tmp_path / "t.db")
+    db.init()
+    db.log_event("heartbeat", None, None, ts=1234)
+    db.close()
+    before = (tmp_path / "t.db").read_bytes()
+    ro = DB(tmp_path / "t.db", readonly=True)
+    assert ro.last_heartbeat_ms() == 1234
+    with pytest.raises(sqlite3.OperationalError):
+        ro.log_event("heartbeat", None, None, ts=5)
+    ro.close()
+    assert (tmp_path / "t.db").read_bytes() == before
+    with pytest.raises(sqlite3.OperationalError):  # a missing file is an error, never a new empty DB
+        DB(tmp_path / "nope" / "x.db", readonly=True)
+    assert not (tmp_path / "nope").exists()

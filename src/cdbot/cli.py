@@ -114,6 +114,9 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--to", dest="date_to")
     hp = sub.add_parser("heartbeat-age")
     hp.add_argument("--db")
+    wp = sub.add_parser("web")
+    wp.add_argument("--port", type=int, default=8787)
+    wp.add_argument("--db")
     sub.add_parser("kill")
     sub.add_parser("unkill")
     a = p.parse_args(argv)
@@ -134,6 +137,10 @@ def main(argv: list[str] | None = None) -> None:
             print("none")
             sys.exit(1)
         print(int(time.time() - last / 1000))
+        return
+    if a.cmd == "web":  # read-only viewer: no bot lock, no DB.init()
+        from cdbot.web import server
+        server.serve(Path(a.db) if a.db else ROOT / cfg.db_path, cfg, a.port)
         return
     if a.cmd == "report":
         asyncio.run(_report(cfg, a.date_from, a.date_to))
