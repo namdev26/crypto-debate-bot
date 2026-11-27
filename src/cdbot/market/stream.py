@@ -53,7 +53,25 @@ class MarketStream:
                 self.states[s].merge_backfill(interval, await self.rest.klines(s, interval, limit=self.cfg.backfill_limit))
 
     async def run(self) -> None:
-        await asyncio.gather(*(self._run_endpoint(url, kinds) for url, kinds in self._endpoints))
+        async with asyncio.TaskGroup() as tg:  # one socket loop dying cancels the others
+            for url, kinds in self._endpoints:
+                tg.create_task(self._run_endpoint(url, kinds))
+
+    async def _emit(self, ev: Event) -> None:
+        try:
+            await self.on_event(ev)
+        except Exception:  # a handler bug must not look like a socket failure
+            log.exception("on_event failed for %r", ev)
+
+    async def _handle(self, raw) -> None:
+        try:
+            msg = json.loads(raw)
+            events = self.states[msg["data"]["s"]].apply_message(msg)
+        except Exception:
+            log.exception("skipping bad message: %.200r", raw)
+            return
+        for ev in events:
+            await self._emit(ev)
 
     async def _run_endpoint(self, base: str, kinds: tuple[str, ...]) -> None:
         url = base + "?streams=" + "/".join(f"{s.lower()}@{k}" for s in self.symbols for k in kinds)
@@ -69,15 +87,16 @@ class MarketStream:
                         await self.backfill()
                         gap_end = self._now_ms()
                         for s in self.symbols:
-                            await self.on_event(Reconnected(s, gap_start[s], gap_end))
-                    connected, gap_start, delay = True, None, 1
+                            await self._emit(Reconnected(s, gap_start[s], gap_end))
+                    connected, gap_start = True, None
                     try:
-                        async with asyncio.timeout(self.cfg.reconnect_hours * 3600):
+                        async with asyncio.timeout(self.cfg.reconnect_hours * 3600) as cm:
                             async for raw in ws:
-                                msg = json.loads(raw)
-                                for ev in self.states[msg["data"]["s"]].apply_message(msg):
-                                    await self.on_event(ev)
+                                delay = 1  # reset only once the connection proves it delivers data
+                                await self._handle(raw)
                     except TimeoutError:
+                        if not cm.expired():
+                            raise
                         proactive = True
                         log.info("proactive reconnect after %sh: %s", self.cfg.reconnect_hours, base)
                 if not proactive:

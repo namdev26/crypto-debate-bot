@@ -30,9 +30,12 @@ class Recorder:
     def __init__(self):
         self.events = []
         self.sleeps = []
+        self.raise_on = {}  # trade ts -> exception the handler raises after recording
 
     async def on_event(self, ev):
         self.events.append(ev)
+        if isinstance(ev, Trade) and ev.ts in self.raise_on:
+            raise self.raise_on[ev.ts]
 
     async def sleep(self, s):
         self.sleeps.append(s)
@@ -44,8 +47,8 @@ async def _until(pred, timeout=5):
             await asyncio.sleep(0.01)
 
 
-async def _run_against(handler, cfg=CFG, now_ms=lambda: 5000):
-    rest, rec = FakeRest(), Recorder()
+async def _run_against(handler, cfg=CFG, now_ms=lambda: 5000, rec=None):
+    rest, rec = FakeRest(), rec or Recorder()
     server = await serve(handler, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     ms = MarketStream(["BTCUSDT"], {"BTCUSDT": MarketState("BTCUSDT")}, rest, rec.on_event, cfg,
@@ -121,9 +124,99 @@ async def test_stream_backoff_doubles_to_60():
 
     ms = MarketStream(["BTCUSDT"], {"BTCUSDT": MarketState("BTCUSDT")}, FakeRest(), rec.on_event, CFG,
                       url="ws://unused", connect=refuse, sleep=sleep)
-    with pytest.raises(Stop):
+    with pytest.raises(BaseExceptionGroup) as ei:  # run() uses a TaskGroup
         await ms.run()
+    assert ei.group_contains(Stop)
     assert rec.sleeps == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+async def test_one_socket_failing_cancels_the_other():
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class HangingWS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    class Broken:
+        async def __aenter__(self):
+            await started.wait()
+            raise RuntimeError("boom")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def connect(url):
+        return HangingWS() if "/public/" in url else Broken()
+
+    ms = MarketStream(["BTCUSDT"], {"BTCUSDT": MarketState("BTCUSDT")}, FakeRest(), Recorder().on_event, CFG,
+                      connect=connect)  # no url: default two-socket mode
+    with pytest.raises(ExceptionGroup) as ei:
+        await asyncio.wait_for(ms.run(), 5)
+    assert ei.group_contains(RuntimeError)
+    assert cancelled.is_set()
+
+
+async def _single_connection(frames):
+    conns = []
+
+    async def handler(ws):
+        conns.append(1)
+        for f in frames:
+            await ws.send(f)
+        await ws.wait_closed()
+
+    return conns, handler
+
+
+@pytest.mark.parametrize("exc", [OSError("handler"), TimeoutError("handler")])
+async def test_on_event_errors_do_not_reconnect(exc):
+    rec = Recorder()
+    rec.raise_on = {1000: exc}
+    conns, handler = await _single_connection([_trade(1000), _trade(2000)])
+    task, server, rest, rec = await _run_against(handler, rec=rec)
+    try:
+        await _until(lambda: any(isinstance(e, Trade) and e.ts == 2000 for e in rec.events))
+    finally:
+        await _stop(task, server)
+    assert [e.ts for e in rec.events] == [1000, 2000]  # no Reconnected
+    assert (len(conns), len(rest.calls), rec.sleeps) == (1, 2, [])
+
+
+async def test_bad_frames_are_skipped():
+    conns, handler = await _single_connection(["not json", json.dumps({"unexpected": 1}), _trade(3000)])
+    task, server, rest, rec = await _run_against(handler)
+    try:
+        await _until(lambda: rec.events)
+    finally:
+        await _stop(task, server)
+    assert rec.events == [Trade("BTCUSDT", 100.0, 3000)]
+    assert (len(conns), len(rest.calls), rec.sleeps) == (1, 2, [])
+
+
+async def test_accept_then_close_grows_backoff():
+    async def handler(ws):
+        await ws.close()
+
+    task, server, rest, rec = await _run_against(handler)
+    try:
+        await _until(lambda: len(rec.sleeps) >= 4)
+    finally:
+        await _stop(task, server)
+    assert rec.sleeps[:4] == [1, 2, 4, 8]
 
 
 @pytest.mark.live
