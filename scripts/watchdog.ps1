@@ -1,13 +1,15 @@
 # Restarts the bot when its heartbeat is stale (>180 s) or its process is gone, and keeps the local dashboard
 # (http://127.0.0.1:8787) running. Run by the cdbot-watchdog task.
 # -DryRun: print what would happen, change nothing. -Db / -PidFile / -GraceMinutes: scratch overrides (tests).
-param([switch]$DryRun, [string]$Db, [string]$PidFile, [int]$GraceMinutes = 10)
+# -Config / -WebPort: run a second bot from another folder (e.g. the 15m experiment) without clashing.
+param([switch]$DryRun, [string]$Db, [string]$PidFile, [int]$GraceMinutes = 10, [string]$Config, [int]$WebPort = 8787)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not $PidFile) { $PidFile = Join-Path $root 'data\bot.pid' }
 $logFile = Join-Path $root 'data\watchdog.log'
+$cfgArg = if ($Config) { "--config `"$(Join-Path $root $Config)`" " } else { '' }
 New-Item -ItemType Directory -Force (Split-Path $logFile) | Out-Null
 
 function Write-Log($msg) {
@@ -38,11 +40,11 @@ Set-Location $root
 
 # dashboard (read-only, stateless): keep one running on 127.0.0.1:8787; independent of the bot checks below
 try {
-    $web = Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object { $_.CommandLine -like '*cdbot.cli*web*' }
+    $web = Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object { $_.CommandLine -like "*$root\*cdbot.cli*web*" }  # this folder's dashboard only
     if (-not $web) {
         Write-Log "dashboard not running -> starting"
         if (-not $DryRun) {
-            $w = Start-Hidden "`"$py`" -m cdbot.cli web --port 8787"
+            $w = Start-Hidden "`"$py`" -m cdbot.cli $($cfgArg)web --port $WebPort"
             if ($w.ReturnValue -ne 0) { Write-Log "dashboard start FAILED ($($w.ReturnValue))" } else { Write-Log "dashboard started pid $($w.ProcessId)" }
         }
     }
@@ -98,7 +100,7 @@ if ($bot) {  # running but not beating: hung
 Write-Log "$reason -> starting bot"
 if ($DryRun) { exit 0 }
 
-$r = Start-Hidden "`"$py`" -m cdbot.cli run --mode paper"
+$r = Start-Hidden "`"$py`" -m cdbot.cli $($cfgArg)run --mode paper"
 if ($r.ReturnValue -ne 0) { Write-Log "start FAILED, Win32_Process.Create returned $($r.ReturnValue)"; exit 1 }
 Write-Log "started pid $($r.ProcessId)"
 Send-Toast "cdbot restarted ($reason)"
