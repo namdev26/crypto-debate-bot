@@ -16,7 +16,7 @@ class Trade:
     symbol: str
     price: float
     ts: int
-    prev_tick_ms: int = field(default=0, compare=False)  # market-socket tick before this one; 0 = none yet
+    prev_tick_ms: int = field(default=0, compare=False)  # previous trade ts on this symbol; 0 = none yet
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,6 @@ class MarketState:
     def apply_message(self, msg: dict) -> list[Event]:
         d = msg["data"]
         e = d["e"]
-        prev_tick = self.last_tick_ms
         if e != "bookTicker":  # staleness tracks the market socket (trades drive SL/TP), not quotes
             self.last_tick_ms = d["T"] if e == "aggTrade" else d["E"]
         if e == "kline":
@@ -72,8 +71,9 @@ class MarketState:
             self.quote = Quote(float(d["b"]), float(d["a"]), d["T"])
             return [QuoteUpdate(self.symbol, self.quote)]
         if e == "aggTrade":
+            prev = self.last_trade[1] if self.last_trade else 0  # markPrice ticks must not hide a trade-only silence
             self.last_trade = (float(d["p"]), d["T"])
-            return [Trade(self.symbol, *self.last_trade, prev_tick)]
+            return [Trade(self.symbol, *self.last_trade, prev)]
         if e == "markPriceUpdate":
             out: list[Event] = []
             self.mark = float(d["p"])
@@ -92,7 +92,7 @@ class MarketState:
         self.candles[interval] = deque(sorted(merged.values(), key=lambda c: c.open_time), maxlen=dq.maxlen)
 
     def is_stale(self, now_ms: int, stale_s: int) -> bool:
-        return now_ms - self.last_tick_ms > stale_s * 1000
+        return now_ms - (self.last_trade[1] if self.last_trade else 0) > stale_s * 1000  # trades drive SL/TP
 
     def quote_stale(self, now_ms: int, stale_s: int) -> bool:
         return self.quote is None or now_ms - self.quote.ts > stale_s * 1000

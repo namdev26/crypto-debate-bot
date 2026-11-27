@@ -55,8 +55,12 @@ def trade(sym, price, ts):
     return {"data": {"e": "aggTrade", "s": sym, "p": str(price), "T": ts}}
 
 
+def mark(sym, ts):
+    return {"data": {"e": "markPriceUpdate", "s": sym, "E": ts, "p": str(BASE[sym]), "r": "0.0001", "T": CLOSE + 4 * H}}
+
+
 def four_hour_close(sym):
-    return [book(sym, CLOSE + 1000), kline(sym, "1h", CLOSE - H, BASE[sym]), kline(sym, "4h", T4H, BASE[sym])]
+    return [book(sym, CLOSE + 1000), trade(sym, BASE[sym], CLOSE + 1000), kline(sym, "1h", CLOSE - H, BASE[sym]), kline(sym, "4h", T4H, BASE[sym])]
 
 
 def entry(sym):
@@ -375,16 +379,40 @@ async def test_heartbeat_withheld_while_every_symbol_is_stalled(tmp_path):
     clock = Clock()
     app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), clock=clock)
     for st in app.states.values():
-        st.last_tick_ms = clock.t - 601_000
+        st.last_trade = (1.0, clock.t - 601_000)
     await app._heartbeat()
     await app._heartbeat()
     assert events(app.db, "heartbeat") == [] and len(events(app.db, "data_stall")) == 1  # once per stall
-    app.states["ETHUSDT"].last_tick_ms = clock.t - 1000  # one symbol alive: the bot is healthy
+    app.states["ETHUSDT"].last_trade = (1.0, clock.t - 1000)  # one symbol alive: the bot is healthy
     await app._heartbeat()
     assert len(events(app.db, "heartbeat")) == 1
     clock.t += 700_000
     await app._heartbeat()
     assert len(events(app.db, "heartbeat")) == 1 and len(events(app.db, "data_stall")) == 2  # a new stall
+
+
+async def test_heartbeat_withheld_when_only_markprice_flows(tmp_path):
+    clock = Clock()
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), clock=clock)
+    clock.t += 601_000
+    for sym, st in app.states.items():
+        st.apply_message(mark(sym, clock.t))  # markPrice@1s keeps ticking, no aggTrade anywhere
+    await app._heartbeat()
+    assert events(app.db, "heartbeat") == [] and len(events(app.db, "data_stall")) == 1
+
+
+async def test_trade_after_markprice_only_stretch_reconciles_from_previous_trade(tmp_path):
+    rest = FakeRest()
+    app, feed = make_app(tmp_path, FakeClaudeRunner(responses()), rest=rest)
+    task = asyncio.create_task(app.run())
+    t0 = CLOSE + 3000
+    await push(app, feed, trade("BTCUSDT", 61500.0, t0))
+    # trades stop but markPrice keeps the generic tick fresh for 120 s
+    await push(app, feed, *(mark("BTCUSDT", t0 + k * 1000) for k in range(1, 121)))
+    await push(app, feed, trade("BTCUSDT", 61500.0, t0 + 121_000))
+    await stop(task)
+    assert events(app.db, "reconnect") == [{"gap_start_ms": t0, "gap_end_ms": t0 + 121_000}]
+    assert ("BTCUSDT", "1m", t0 // 60_000 * 60_000, t0 + 121_000) in rest.range_calls
 
 
 async def test_trade_after_silent_gap_reconciles_before_processing(tmp_path):

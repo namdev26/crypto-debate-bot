@@ -240,9 +240,10 @@ class App:
 
     async def _heartbeat(self) -> None:
         now = self.now_ms()
-        if all(now - max(st.last_tick_ms, self._started_ms) > DATA_STALL_S * 1000 for st in self.states.values()):
+        last = {s: st.last_trade[1] if st.last_trade else 0 for s, st in self.states.items()}  # not markPrice ticks
+        if all(now - max(t, self._started_ms) > DATA_STALL_S * 1000 for t in last.values()):
             if not self._stalled:
-                self.db.log_event("data_stall", None, {s: st.last_tick_ms for s, st in self.states.items()}, now)
+                self.db.log_event("data_stall", None, last, now)
             self._stalled = True
             return
         self._stalled = False

@@ -75,9 +75,32 @@ def test_quote_stale():
     assert st.quote_stale(61_001, 60) is True
 
 
+def test_stale_when_only_markprice_flows():
+    st = MarketState("BTCUSDT")
+    tr = _first("aggTrade")["data"]
+    st.apply_message({"stream": "btcusdt@aggTrade", "data": tr})
+    mp = _first("markPrice@1s")
+    mp["data"]["E"] = tr["T"] + 61_000
+    st.apply_message(mp)  # fresh generic tick, but the last trade is 61 s old
+    assert st.is_stale(tr["T"] + 61_001, 60) is True
+    assert st.is_stale(tr["T"] + 60_000, 60) is False
+
+
+def test_trade_event_carries_previous_trade_ts_not_generic_tick():
+    st = MarketState("BTCUSDT")
+    tr = _first("aggTrade")
+    t0 = tr["data"]["T"]
+    assert st.apply_message(copy.deepcopy(tr))[0].prev_tick_ms == 0
+    mp = _first("markPrice@1s")
+    mp["data"]["E"] = t0 + 100_000
+    st.apply_message(mp)
+    tr["data"]["T"] = t0 + 101_000
+    assert st.apply_message(tr)[0].prev_tick_ms == t0
+
+
 def test_stale_after_60s():
     st = MarketState("BTCUSDT")
-    st.last_tick_ms = 0
+    st.last_trade = (1.0, 0)
     assert st.is_stale(60_001, 60) is True
     assert st.is_stale(59_000, 60) is False
 
