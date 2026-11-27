@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]  # repo root, so paths never depend on the working directory
 MIN, H4 = 60_000, 14_400_000
 STREAM_RESTART_S, STREAM_MAX_BACKOFF_S, STREAM_HEALTHY_MS = 5, 60, 60_000
+DATA_STALL_S = 600  # no market tick on any symbol this long: stop beating so the watchdog restarts us
+GAP_RETRIES = 10
 
 
 async def write_report(db, rest, cfg: Config, start_ms: int, end_ms: int, path: Path):
@@ -51,6 +53,8 @@ class App:
         self.queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
         self.filters = {}
         self.prev_1h, self.last_oi = {}, {}
+        self._stalled, self._started_ms = False, 0
+        self._gap_retries: list[tuple[Reconnected, int]] = []  # (gap, retries done so far)
 
     @property
     def killed(self) -> bool:
@@ -63,6 +67,7 @@ class App:
             raise RuntimeError(f"symbols missing from exchangeInfo: {sorted(missing)}")
         self.db.init()
         now, last_hb = self.now_ms(), self.db.last_heartbeat_ms()
+        self._started_ms = now  # stall clock for symbols that have not ticked yet
         self.ledger.rebuild(self.db, now)
         if self.broker is None:
             realized = sum(p.pnl or 0.0 for p in self.db.closed_positions_between(0, 2**62))
@@ -90,6 +95,9 @@ class App:
         if isinstance(ev, CandleClosed):
             self._on_candle(ev)
         elif isinstance(ev, Trade):
+            if ev.prev_tick_ms and ev.ts - ev.prev_tick_ms > self.cfg.market.stale_s * 1000:
+                # the socket stayed up but went silent: cover the silence before acting on this print
+                await self._reconcile(Reconnected(ev.symbol, ev.prev_tick_ms, ev.ts))
             self._persist_closed(await self.broker.on_trade(ev.symbol, ev.price, ev.ts))
         elif isinstance(ev, Funding):
             await self.broker.on_funding(ev.symbol, ev.rate, ev.mark, ev.ts)
@@ -109,15 +117,20 @@ class App:
         if all(c[i] and c[i][-1].close_time == t for i in ("1h", "4h")):
             self.queue.put_nowait((ev.symbol, "4h"))
 
-    async def _reconcile(self, ev: Reconnected) -> None:
-        self.db.log_event("reconnect", ev.symbol, {"gap_start_ms": ev.gap_start_ms, "gap_end_ms": ev.gap_end_ms},
-                          self.now_ms())
+    async def _reconcile(self, ev: Reconnected, retries: int = 0) -> None:
+        gap = {"gap_start_ms": ev.gap_start_ms, "gap_end_ms": ev.gap_end_ms}
+        if not retries:  # a retry is the same outage, not another one
+            self.db.log_event("reconnect", ev.symbol, gap, self.now_ms())
         try:  # include the minute the gap started in: its later trades were never seen
             candles = await self.rest.klines_range(ev.symbol, "1m", ev.gap_start_ms // MIN * MIN, ev.gap_end_ms)
             self._persist_closed(await self.broker.reconcile_gap(ev.symbol, candles))
         except Exception as e:
             log.exception("gap reconcile failed for %s", ev.symbol)
             self.db.log_event("gap_reconcile_error", ev.symbol, {"error": repr(e)}, self.now_ms())
+            if retries < GAP_RETRIES:
+                self._gap_retries.append((ev, retries + 1))
+            else:
+                self.db.log_event("gap_reconcile_gave_up", ev.symbol, gap, self.now_ms())
 
     def _persist_closed(self, closed) -> None:
         for p in closed:
@@ -226,7 +239,14 @@ class App:
             await asyncio.sleep(period_s)
 
     async def _heartbeat(self) -> None:
-        self.db.log_event("heartbeat", None, None, self.now_ms())
+        now = self.now_ms()
+        if all(now - max(st.last_tick_ms, self._started_ms) > DATA_STALL_S * 1000 for st in self.states.values()):
+            if not self._stalled:
+                self.db.log_event("data_stall", None, {s: st.last_tick_ms for s, st in self.states.items()}, now)
+            self._stalled = True
+            return
+        self._stalled = False
+        self.db.log_event("heartbeat", None, None, now)
 
     async def _time_stops(self) -> None:
         now, s = self.now_ms(), self.cfg.market.stale_s
@@ -237,6 +257,9 @@ class App:
         log.info("scoring: %s", await score_pending(self.db, self.rest, self.now_ms()))
 
     async def _minutely(self) -> None:
+        pending, self._gap_retries = self._gap_retries, []
+        for ev, retries in pending:
+            await self._reconcile(ev, retries)
         now = self.now_ms()
         if self.ledger.rollover_if_needed(now):
             self.db.log_event("day_rollover", None, {"day_start_ms": self.ledger.day_start_ms}, now)

@@ -369,3 +369,92 @@ async def test_stream_crash_backoff_and_survives_reconcile_error(tmp_path):
     assert sleeps == [5, 10, 20, 5]
     assert "socket loop bug" in events(db, "stream_error")[0]["error"]
     assert len(events(db, "gap_reconcile_error")) == 4 and "reconcile bug" in events(db, "gap_reconcile_error")[0]["error"]
+
+
+async def test_heartbeat_withheld_while_every_symbol_is_stalled(tmp_path):
+    clock = Clock()
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), clock=clock)
+    for st in app.states.values():
+        st.last_tick_ms = clock.t - 601_000
+    await app._heartbeat()
+    await app._heartbeat()
+    assert events(app.db, "heartbeat") == [] and len(events(app.db, "data_stall")) == 1  # once per stall
+    app.states["ETHUSDT"].last_tick_ms = clock.t - 1000  # one symbol alive: the bot is healthy
+    await app._heartbeat()
+    assert len(events(app.db, "heartbeat")) == 1
+    clock.t += 700_000
+    await app._heartbeat()
+    assert len(events(app.db, "heartbeat")) == 1 and len(events(app.db, "data_stall")) == 2  # a new stall
+
+
+async def test_trade_after_silent_gap_reconciles_before_processing(tmp_path):
+    db = _db(tmp_path)
+    held = Position(0, "BTCUSDT", "long", 0.002, 61500.0, 61400.0, 62000.0, CLOSE - 2 * H, CLOSE + 5 * H)
+    db.upsert_position(held)
+    db.log_event("heartbeat", None, None, CLOSE + 2000)  # no downtime before this start
+    rest = FakeRest()
+    m = CLOSE + 60_000  # inside the silent gap, after the startup reconcile window
+    rest.k1m["BTCUSDT"] = [Candle(m, 61500.0, 61520.0, 61350.0, 61380.0, 10.0, m + 59_999)]
+    app, feed = make_app(tmp_path, FakeClaudeRunner(responses()), db=db, rest=rest)
+    task = asyncio.create_task(app.run())
+    await push(app, feed, trade("BTCUSDT", 61500.0, CLOSE + 3000))
+    assert events(db, "reconnect") == [{"gap_start_ms": CLOSE + 2000, "gap_end_ms": CLOSE + 2000}]  # startup
+    # the socket stayed up but went silent for 127 s; this print is through TP, the gap held the SL first
+    await push(app, feed, trade("BTCUSDT", 62100.0, CLOSE + 130_000))
+    await stop(task)
+    assert events(db, "reconnect")[-1] == {"gap_start_ms": CLOSE + 3000, "gap_end_ms": CLOSE + 130_000}
+    assert ("BTCUSDT", "1m", CLOSE, CLOSE + 130_000) in rest.range_calls
+    [c] = db.closed_positions_between(0, 2**62)
+    assert c.close_reason == "sl" and c.closed_at == m + 59_999
+
+
+class FlakyGapBroker(PaperBroker):
+    def __init__(self, *a, fails):
+        super().__init__(*a)
+        self.fails = fails
+
+    async def reconcile_gap(self, symbol, candles_1m):
+        if self.fails:
+            self.fails -= 1
+            raise RuntimeError("klines glitch")
+        return await super().reconcile_gap(symbol, candles_1m)
+
+
+async def test_failed_gap_reconcile_is_retried_next_minute(tmp_path):
+    db = _db(tmp_path)
+    broker = FlakyGapBroker(CFG.paper, 100.0, fails=2)
+    broker.load([Position(0, "BTCUSDT", "long", 0.002, 61500.0, 61400.0, 62000.0, CLOSE - 2 * H, CLOSE + 5 * H)])
+    rest = FakeRest()
+    rest.k1m["BTCUSDT"] = [Candle(CLOSE - H, 61500.0, 61520.0, 61350.0, 61380.0, 10.0, CLOSE - H + 59_999)]
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), db=db, rest=rest)
+    app.broker = broker
+    await app._reconcile(Reconnected("BTCUSDT", CLOSE - H, CLOSE))
+    await app._minutely()  # retry 1 fails
+    assert len(broker.open_positions()) == 1 and len(events(db, "gap_reconcile_error")) == 2
+    await app._minutely()  # retry 2 succeeds
+    await app._minutely()  # nothing left to retry
+    assert broker.open_positions() == [] and len(events(db, "gap_reconcile_error")) == 2
+    assert db.closed_positions_between(0, 2**62)[0].close_reason == "sl"
+    assert len(events(db, "reconnect")) == 1  # a retry is not another outage
+
+
+async def test_gap_reconcile_gives_up_after_ten_retries(tmp_path):
+    db = _db(tmp_path)
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), db=db)
+    app.broker = FlakyGapBroker(CFG.paper, 100.0, fails=99)
+    await app._reconcile(Reconnected("BTCUSDT", CLOSE - H, CLOSE))
+    for _ in range(12):
+        await app._minutely()
+    assert len(events(db, "gap_reconcile_error")) == 11  # first try + 10 retries
+    assert events(db, "gap_reconcile_gave_up") == [{"gap_start_ms": CLOSE - H, "gap_end_ms": CLOSE}]
+
+
+async def test_no_stall_before_the_first_tick_of_a_fresh_start(tmp_path):
+    clock = Clock()
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), clock=clock)
+    await app.start()  # backfill and connect take a while: no tick yet is not a stall
+    await app._heartbeat()
+    assert len(events(app.db, "heartbeat")) == 1 and events(app.db, "data_stall") == []
+    clock.t += 601_000  # but a stream that never delivers is
+    await app._heartbeat()
+    assert len(events(app.db, "heartbeat")) == 1 and len(events(app.db, "data_stall")) == 1

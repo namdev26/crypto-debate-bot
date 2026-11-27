@@ -1,5 +1,5 @@
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from cdbot.models import Candle, Quote
 
@@ -16,6 +16,7 @@ class Trade:
     symbol: str
     price: float
     ts: int
+    prev_tick_ms: int = field(default=0, compare=False)  # market-socket tick before this one; 0 = none yet
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class MarketState:
     def apply_message(self, msg: dict) -> list[Event]:
         d = msg["data"]
         e = d["e"]
+        prev_tick = self.last_tick_ms
         if e != "bookTicker":  # staleness tracks the market socket (trades drive SL/TP), not quotes
             self.last_tick_ms = d["T"] if e == "aggTrade" else d["E"]
         if e == "kline":
@@ -71,7 +73,7 @@ class MarketState:
             return [QuoteUpdate(self.symbol, self.quote)]
         if e == "aggTrade":
             self.last_trade = (float(d["p"]), d["T"])
-            return [Trade(self.symbol, *self.last_trade)]
+            return [Trade(self.symbol, *self.last_trade, prev_tick)]
         if e == "markPriceUpdate":
             out: list[Event] = []
             self.mark = float(d["p"])
