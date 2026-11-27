@@ -11,7 +11,8 @@ from cdbot.storage.db import DB
 
 TZ = "Asia/Ho_Chi_Minh"
 RISK = RiskCfg(loss_floor=-1.0, lock_threshold=1.0, lock_ratio=0.10, lock_step=1.0, safety_factor=0.85,
-               risk_per_trade=0.40, sl_atr_min=0.3, sl_atr_max=3.0, min_rr=1.2, max_positions=2, max_leverage=3)
+               risk_per_trade=0.40, sl_atr_min=0.3, sl_atr_max=3.0, min_rr=1.2, max_positions=2, max_leverage=3,
+               min_confidence=0.60, min_edge_r=0.15)
 DAY = 24 * H
 T0 = 1_700_000_000_000 - 1_700_000_000_000 % DAY  # a UTC midnight
 

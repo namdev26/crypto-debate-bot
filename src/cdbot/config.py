@@ -23,6 +23,8 @@ class RiskCfg:
     min_rr: float
     max_positions: int
     max_leverage: float
+    min_confidence: float
+    min_edge_r: float
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,10 @@ def load_config(path: str = "config.yaml") -> Config:
     r = d["risk"]
     if r["max_positions"] * r["risk_per_trade"] > -r["loss_floor"] * r["safety_factor"] + 1e-9:
         raise ValueError("risk: max_positions x risk_per_trade must not exceed -loss_floor x safety_factor")
+    if not 0 < r["min_confidence"] < 1:
+        raise ValueError("risk: min_confidence must be in (0, 1)")
+    if r["min_edge_r"] < 0:
+        raise ValueError("risk: min_edge_r must be >= 0")
     return Config(
         symbols=list(d["symbols"]),
         paper=PaperCfg(**d["paper"]),

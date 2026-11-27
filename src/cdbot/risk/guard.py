@@ -69,6 +69,13 @@ def evaluate(decision: Decision, *, symbol: str, quote: Quote, atr_1h: float, fi
         return _no("sl_too_wide")
     if abs(tp - entry) / dist < r.min_rr * (1 - _TOL):
         return _no("rr_too_low")
+    if conf < r.min_confidence * (1 - _TOL):
+        return _no("low_confidence")
+    # edge in R after fees: p*(RR - cost_r) - (1-p)*(1 + cost_r), cost_r = fees on entry+SL+TP legs / SL distance
+    rate = fees.taker_fee + fees.slippage
+    cost_r = (entry + sl + tp) * rate / dist
+    if conf * (abs(tp - entry) / dist - cost_r) - (1 - conf) * (1 + cost_r) < r.min_edge_r - _TOL:
+        return _no("low_edge")
 
     # accrued funding paid is already lost if the position stops out; funding received is not counted as budget
     available = ledger.budget() - sum(worst_case(p.qty, p.entry_price, p.stop_loss, fees) - min(0.0, p.funding)

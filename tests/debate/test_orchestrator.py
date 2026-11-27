@@ -87,6 +87,15 @@ def test_prompts_required_phrases():
         low = sp.lower()
         for phrase in ("intraday 1h/4h", "use only the data provided", "flat is a valid answer"):
             assert phrase in low, (role, phrase)
-        assert 150 <= len(sp.split()) <= 260, (role, len(sp.split()))
+        assert 150 <= len(sp.split()) <= (360 if role == "judge" else 260), (role, len(sp.split()))
     judge = SYSTEM_PROMPTS["judge"]
     assert "probability TP is hit before SL within horizon_hours" in judge and "absolute prices" in judge
+
+
+def test_judge_prompt_quality_guidance():
+    from cdbot.debate.prompts import SYSTEM_PROMPTS
+    judge = SYSTEM_PROMPTS["judge"]
+    assert "several independent signals" in judge and "fewer, higher-probability" in judge
+    assert "60%" in judge and "do not inflate" in judge
+    assert "the probability TP is hit before SL within horizon_hours" in judge  # confidence definition kept
+    assert "60%" not in SYSTEM_PROMPTS["bull"]  # other roles untouched

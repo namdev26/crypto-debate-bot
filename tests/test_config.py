@@ -21,3 +21,17 @@ def test_config_rejects_open_risk_above_floor_budget(tmp_path):
                  encoding="utf-8")  # 3 x 0.40 = 1.2 > 1.0 x 0.85
     with pytest.raises(ValueError, match="max_positions"):
         load_config(p)
+
+
+@pytest.mark.parametrize("old,new", [("min_confidence: 0.60", "min_confidence: 0"), ("min_confidence: 0.60", "min_confidence: 1"),
+                                     ("min_edge_r: 0.15", "min_edge_r: -0.1")])
+def test_config_rejects_bad_quality_gates(tmp_path, old, new):
+    p = tmp_path / "c.yaml"
+    p.write_text(open("config.yaml", encoding="utf-8").read().replace(old, new), encoding="utf-8")
+    with pytest.raises(ValueError, match="min_"):
+        load_config(p)
+
+
+def test_config_quality_gate_defaults():
+    r = load_config("config.yaml").risk
+    assert r.min_confidence == 0.60 and r.min_edge_r == 0.15

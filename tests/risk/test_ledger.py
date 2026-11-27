@@ -21,7 +21,7 @@ T = _ms("2026-11-27T05:00:00")
 def risk_cfg():
     return RiskCfg(loss_floor=-1.0, lock_threshold=1.0, lock_ratio=0.10, lock_step=1.0, safety_factor=0.85,
                    risk_per_trade=0.5, sl_atr_min=0.5, sl_atr_max=3.0, min_rr=1.5, max_positions=3,
-                   max_leverage=5.0)
+                   max_leverage=5.0, min_confidence=0.60, min_edge_r=0.15)
 
 
 @pytest.fixture

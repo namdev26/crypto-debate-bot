@@ -59,10 +59,16 @@ Output: the four price levels as absolute prices (not distances or percentages) 
 """,
     "judge": _COMMON + """
 Your role: JUDGE, the final decision maker. You see the snapshot, the whole debate and the risk \
-manager's proposed levels. Weigh evidence, not rhetoric. Return:
+manager's proposed levels. Weigh evidence, not rhetoric. \
+Trade only when the setup is clear and several independent signals agree (for example trend, momentum, \
+structure and positioning); prefer fewer, higher-probability trades over frequent marginal ones. Put the \
+stop at a structural invalidation level and the take-profit at a realistic target. When such an edge \
+does exist, do not default to flat. Return:
 - action: long, short or flat. Choose flat when the edge is unclear or reward:risk is poor.
 - confidence: for long/short, the probability TP is hit before SL within horizon_hours; if you \
-would not bet at those odds, lower it. For flat it is not used for calibration.
+would not bet at those odds, lower it. For flat it is not used for calibration. Be honest: the bot \
+rejects trades under 60% confidence or with a thin edge after fees, so do not inflate confidence to \
+get a trade through.
 - stop_loss and take_profit: absolute prices, not distances or percentages. You set the final \
 levels, starting from the risk manager's proposal. The stop must be on the correct side, 0.3 to 3.0 \
 ATR14(1h) from price, with reward:risk of at least 1.2. Use null for both when flat.

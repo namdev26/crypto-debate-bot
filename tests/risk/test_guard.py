@@ -8,7 +8,8 @@ from cdbot.risk.ledger import DayLedger
 TZ = "Asia/Ho_Chi_Minh"
 T = 1_795_000_000_000
 RISK = RiskCfg(loss_floor=-1.0, lock_threshold=1.0, lock_ratio=0.10, lock_step=1.0, safety_factor=0.85,
-               risk_per_trade=0.40, sl_atr_min=0.3, sl_atr_max=3.0, min_rr=1.2, max_positions=2, max_leverage=3)
+               risk_per_trade=0.40, sl_atr_min=0.3, sl_atr_max=3.0, min_rr=1.2, max_positions=2, max_leverage=3,
+               min_confidence=0.60, min_edge_r=0.15)
 PAPER = PaperCfg(initial_balance=100.0, taker_fee=0.0005, maker_fee=0.0002, slippage=0.0002)
 CFG = Config(symbols=["ETHUSDT", "BTCUSDT"], paper=PAPER, risk=RISK,
              trigger=TriggerCfg(30, 70, 2.0, 20, 6), debate=DebateCfg("m", "f", "high", 2, 60, 1),
@@ -179,3 +180,34 @@ def test_bad_market_data_order(ledger):
 
 def test_nan_open_position_fails_closed(ledger):
     assert run(ledger, opens=[pos(entry=float("nan"))]).reason == "no_budget"
+
+
+def test_confidence_gate(ledger):
+    assert run(ledger, dec(conf=0.59)).reason == "low_confidence"
+    assert run(ledger, dec(conf=0.60)).reason != "low_confidence"  # exactly on the boundary passes
+
+
+def test_low_edge_gate(ledger):
+    # ETH entry 3000, SL 2970, TP 3036: RR 1.2, cost_r = (3000+2970+3036)*0.0007/30 = 0.21014
+    # edge = 0.6*(1.2-0.21014) - 0.4*(1+0.21014) = 0.10986 < 0.15
+    assert run(ledger, dec(sl=2970, tp=3036, conf=0.6)).reason == "low_edge"
+    # RR 1.5 (TP 3045), p=0.7: cost_r = 0.2103, edge = 0.7*1.2897 - 0.3*1.2103 = 0.5397
+    assert run(ledger, dec(sl=2970, tp=3045, conf=0.7)).ok
+    # mirrored short has the same economics
+    q = q_for_entry(3000.0, "short")
+    assert run(ledger, dec("short", sl=3030, tp=2964, conf=0.6), q).reason == "low_edge"
+    assert run(ledger, dec("short", sl=3030, tp=2955, conf=0.7), q).ok
+
+
+def test_edge_exact_boundary_passes(ledger):
+    cost_r, rr, edge = (3000 + 2970 + 3036) * 0.0007 / 30, 1.2, 0.15
+    p = (edge + 1 + cost_r) / (rr + 1)  # solves p*(rr - c) - (1 - p)*(1 + c) = edge
+    assert run(ledger, dec(sl=2970, tp=3036, conf=p)).reason != "low_edge"
+    assert run(ledger, dec(sl=2970, tp=3036, conf=p - 0.001)).reason == "low_edge"
+
+
+def test_quality_gates_after_rr_before_budget(ledger):
+    ledger.on_close(-1.0, T)  # budget exhausted
+    assert run(ledger, dec(conf=0.5)).reason == "low_confidence"
+    assert run(ledger, dec(sl=2970, tp=3030, conf=0.9)).reason == "rr_too_low"
+    assert run(ledger, dec(conf=0.7)).reason == "no_budget"

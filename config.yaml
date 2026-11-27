@@ -19,6 +19,8 @@ risk:
   min_rr: 1.2
   max_positions: 2
   max_leverage: 3
+  min_confidence: 0.60
+  min_edge_r: 0.15
 trigger:
   rsi_low: 30
   rsi_high: 70

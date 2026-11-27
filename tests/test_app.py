@@ -68,7 +68,7 @@ def entry(sym):
 
 
 def judge(action, sl=None, tp=None):
-    return {"action": action, "confidence": 0.6, "stop_loss": sl, "take_profit": tp, "horizon_hours": 6,
+    return {"action": action, "confidence": 0.9, "stop_loss": sl, "take_profit": tp, "horizon_hours": 6,
             "key_reasons": ["test"], "invalidation": "test"}
 
 
