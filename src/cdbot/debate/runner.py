@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -48,9 +49,12 @@ class ClaudeRunner:
         try:
             out, err = await asyncio.wait_for(proc.communicate(user_prompt.encode("utf-8")), timeout_s)
         except TimeoutError:
-            proc.kill()
-            await proc.wait()
             return fail(f"timeout after {timeout_s}s")
+        finally:  # timeout or cancellation (shutdown): never leave `claude -p` running
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):  # it may exit on its own meanwhile
+                    proc.kill()
+                await proc.wait()
 
         try:
             res = json.loads(out)

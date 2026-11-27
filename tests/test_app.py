@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-import cdbot.app as app_mod
 from cdbot.app import App
+from cdbot.broker.paper import PaperBroker
 from cdbot.config import load_config
 from cdbot.debate.runner import FakeClaudeRunner
 from cdbot.market.state import Reconnected
@@ -101,7 +101,7 @@ class FakeRest:
 
     async def klines_range(self, symbol, interval, start_ms, end_ms):
         self.range_calls.append((symbol, interval, start_ms, end_ms))
-        return self.k1m.get(symbol, []) if interval == "1m" else []
+        return [c for c in self.k1m.get(symbol, []) if start_ms <= c.open_time <= end_ms] if interval == "1m" else []
 
 
 class FakeStream:
@@ -284,6 +284,7 @@ async def test_reconnect_triggers_gap_reconcile(tmp_path):
     db = _db(tmp_path)
     held = Position(0, "BTCUSDT", "long", 0.002, 61500.0, 61400.0, 62000.0, CLOSE - 2 * H, CLOSE + 5 * H)
     db.upsert_position(held)
+    db.log_event("heartbeat", None, None, CLOSE + 1000)  # no downtime before this start
     rest = FakeRest()
     t = CLOSE - 30 * 60_000
     rest.k1m["BTCUSDT"] = [Candle(t, 61500.0, 61520.0, 61350.0, 61380.0, 10.0, t + 59_999)]
@@ -292,32 +293,79 @@ async def test_reconnect_triggers_gap_reconcile(tmp_path):
     gap_start = CLOSE - 3_600_000 + 12_345
     await push(app, feed, Reconnected("BTCUSDT", gap_start, CLOSE))
     await stop(task)
-    assert events(db, "reconnect") == [{"gap_start_ms": gap_start, "gap_end_ms": CLOSE}]
+    assert events(db, "reconnect")[-1] == {"gap_start_ms": gap_start, "gap_end_ms": CLOSE}
     assert ("BTCUSDT", "1m", gap_start - 12_345, CLOSE) in rest.range_calls  # from the start of the gap's minute
     [c] = db.closed_positions_between(0, 2**62)
     assert c.id == held.id and c.close_reason == "sl" and c.closed_at == t + 59_999
     assert app.ledger.P == pytest.approx(c.pnl)
 
 
-async def test_stream_crash_is_restarted(tmp_path, monkeypatch):
-    monkeypatch.setattr(app_mod, "STREAM_RESTART_S", 0)
-    started = []
+async def test_startup_reconciles_downtime(tmp_path):
+    db = _db(tmp_path)
+    held = Position(0, "BTCUSDT", "long", 0.002, 61500.0, 61400.0, 62000.0, CLOSE - 3 * H, CLOSE + 5 * H)
+    db.upsert_position(held)
+    last_hb = CLOSE - H + 12_345
+    db.log_event("heartbeat", None, None, last_hb)  # the previous process died after this
+    rest = FakeRest()
+    t = CLOSE - 30 * 60_000
+    rest.k1m["BTCUSDT"] = [Candle(t, 61500.0, 61520.0, 61350.0, 61380.0, 10.0, t + 59_999)]
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), db=db, rest=rest)
+    await app.start()
+    assert [c[:2] for c in rest.range_calls] == [("BTCUSDT", "1m")]  # only symbols holding a position
+    assert rest.range_calls[0][2:] == (last_hb - 12_345, CLOSE + 2000)
+    assert events(db, "reconnect") == [{"gap_start_ms": last_hb, "gap_end_ms": CLOSE + 2000}]
+    assert app.broker.open_positions() == []
+    [c] = db.closed_positions_between(0, 2**62)
+    assert c.id == held.id and c.close_reason == "sl" and c.exit_price == pytest.approx(61400 * (1 - SLIP))
+    assert app.ledger.P == pytest.approx(c.pnl)
+
+
+async def test_startup_reconcile_starts_at_open_when_no_heartbeat(tmp_path):
+    db = _db(tmp_path)
+    db.upsert_position(Position(0, "ETHUSDT", "long", 0.05, 3000.0, 2990.0, 3020.0, CLOSE - H, CLOSE + 5 * H))
+    rest = FakeRest()
+    app, _ = make_app(tmp_path, FakeClaudeRunner(responses()), db=db, rest=rest)
+    await app.start()
+    assert rest.range_calls == [("ETHUSDT", "1m", CLOSE - H, CLOSE + 2000)]
+    assert len(app.broker.open_positions()) == 1
+
+
+class GapFailBroker(PaperBroker):
+    async def reconcile_gap(self, symbol, candles_1m):
+        raise RuntimeError("reconcile bug")
+
+
+async def test_stream_crash_backoff_and_survives_reconcile_error(tmp_path):
+    clock, sleeps, runs = Clock(), [], []
 
     class Crashing:
+        def __init__(self, states):
+            self.states = states
+
         async def run(self):
-            started.append(1)
-            if len(started) == 1:
-                async with asyncio.TaskGroup() as tg:
-                    tg.create_task(asyncio.sleep(0))
-                    raise ValueError("socket loop bug")
-            await asyncio.Event().wait()
+            runs.append(1)
+            self.states["BTCUSDT"].last_tick_ms = clock.t  # so the post-crash reconcile runs (and fails)
+            if len(runs) == 4:
+                clock.t += 61_000  # this run was healthy for over a minute: backoff resets
+            if len(runs) == 5:
+                await asyncio.Event().wait()
+            async with asyncio.TaskGroup() as tg:
+                tg.create_task(asyncio.sleep(0))
+                raise ValueError("socket loop bug")
+
+    async def fake_sleep(s):
+        sleeps.append(s)
 
     db = _db(tmp_path)
-    app = App(CFG, db, FakeRest(), FakeClaudeRunner(responses()),
-              stream_factory=lambda *a: Crashing(), now_ms=Clock(), root=tmp_path)
+    app = App(CFG, db, FakeRest(), FakeClaudeRunner(responses()), broker=GapFailBroker(CFG.paper, 100.0),
+              stream_factory=lambda symbols, states, rest, on_event, cfg: Crashing(states), now_ms=clock,
+              root=tmp_path, sleep=fake_sleep)
     task = asyncio.create_task(app.run())
     async with asyncio.timeout(5):
-        while len(started) < 2:
+        while len(runs) < 5:
             await asyncio.sleep(0.01)
+    assert not task.done()
     await stop(task)
+    assert sleeps == [5, 10, 20, 5]
     assert "socket loop bug" in events(db, "stream_error")[0]["error"]
+    assert len(events(db, "gap_reconcile_error")) == 4 and "reconcile bug" in events(db, "gap_reconcile_error")[0]["error"]

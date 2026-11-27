@@ -9,8 +9,10 @@ SCHEMA = {"type": "object", "properties": {"x": {"type": "number"}}, "required":
 
 
 class FakeProc:
-    def __init__(self, stdout=b"", stderr=b"", returncode=0, hang=False):
-        self._out, self._err, self.returncode, self.hang = stdout, stderr, returncode, hang
+    def __init__(self, stdout=b"", stderr=b"", returncode=0, hang=False, kill_raises=False):
+        # a hung process has no exit code until it is killed/waited, like asyncio.subprocess.Process
+        self._out, self._err, self.returncode, self.hang = stdout, stderr, None if hang else returncode, hang
+        self.kill_raises = kill_raises
         self.stdin_data = None
         self.killed = False
         self.waited = False
@@ -22,11 +24,14 @@ class FakeProc:
         return self._out, self._err
 
     def kill(self):
+        if self.kill_raises:  # process exited between the returncode check and kill()
+            raise ProcessLookupError
         self.killed = True
 
     async def wait(self):
         self.waited = True
-        return -9
+        self.returncode = -9 if self.returncode is None else self.returncode
+        return self.returncode
 
 
 @pytest.fixture
@@ -97,6 +102,24 @@ async def test_runner_timeout_kills_process(spawn):
     spawn(proc)
     r = await _run(ClaudeRunner(), timeout_s=0.1)
     assert r.ok is False and "timeout" in r.error
+    assert proc.killed and proc.waited
+
+
+async def test_runner_timeout_tolerates_process_already_gone(spawn):
+    proc = FakeProc(hang=True, kill_raises=True)
+    spawn(proc)
+    r = await _run(ClaudeRunner(), timeout_s=0.1)
+    assert r.ok is False and "timeout" in r.error and proc.waited
+
+
+async def test_runner_cancelled_kills_child(spawn):
+    proc = FakeProc(hang=True)
+    spawn(proc)
+    task = asyncio.create_task(_run(ClaudeRunner(), timeout_s=60))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
     assert proc.killed and proc.waited
 
 

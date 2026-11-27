@@ -3,7 +3,7 @@ import asyncio
 import dataclasses
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,7 +24,7 @@ from cdbot.trigger import should_debate
 log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]  # repo root, so paths never depend on the working directory
 MIN, H4 = 60_000, 14_400_000
-STREAM_RESTART_S = 5
+STREAM_RESTART_S, STREAM_MAX_BACKOFF_S, STREAM_HEALTHY_MS = 5, 60, 60_000
 
 
 async def write_report(db, rest, cfg: Config, start_ms: int, end_ms: int, path: Path):
@@ -40,11 +40,12 @@ async def write_report(db, rest, cfg: Config, start_ms: int, end_ms: int, path: 
 
 class App:
     def __init__(self, cfg: Config, db, rest, runner, broker=None, approver=None, stream_factory=MarketStream, *,
-                 now_ms: Callable[[], int] = lambda: int(time.time() * 1000), root: Path = ROOT):
+                 now_ms: Callable[[], int] = lambda: int(time.time() * 1000), root: Path = ROOT,
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
         self.cfg, self.db, self.rest, self.runner = cfg, db, rest, runner
         self.broker = broker  # None -> PaperBroker built in start(), seeded with realized P&L from the DB
         self.approver = approver or AutoApprover()
-        self.stream_factory, self.now_ms, self.root = stream_factory, now_ms, Path(root)
+        self.stream_factory, self.now_ms, self.root, self._sleep = stream_factory, now_ms, Path(root), sleep
         self.states = {s: MarketState(s) for s in cfg.symbols}
         self.ledger = DayLedger(cfg.risk, cfg.tz)
         self.queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
@@ -61,11 +62,15 @@ class App:
         if missing:
             raise RuntimeError(f"symbols missing from exchangeInfo: {sorted(missing)}")
         self.db.init()
-        self.ledger.rebuild(self.db, self.now_ms())
+        now, last_hb = self.now_ms(), self.db.last_heartbeat_ms()
+        self.ledger.rebuild(self.db, now)
         if self.broker is None:
             realized = sum(p.pnl or 0.0 for p in self.db.closed_positions_between(0, 2**62))
             self.broker = PaperBroker(self.cfg.paper, self.cfg.paper.initial_balance + realized)
         self.broker.load(self.db.open_positions())
+        # a fresh stream reports no gap: cover the downtime since the previous process's last heartbeat
+        for p in self.broker.open_positions():
+            await self._reconcile(Reconnected(p.symbol, max(last_hb or 0, p.opened_at), now))
         self.db.log_event("start", None, {"balance": self.broker.balance(), "day_pnl": self.ledger.P,
                                           "open_positions": len(self.broker.open_positions())}, self.now_ms())
 
@@ -109,11 +114,10 @@ class App:
                           self.now_ms())
         try:  # include the minute the gap started in: its later trades were never seen
             candles = await self.rest.klines_range(ev.symbol, "1m", ev.gap_start_ms // MIN * MIN, ev.gap_end_ms)
+            self._persist_closed(await self.broker.reconcile_gap(ev.symbol, candles))
         except Exception as e:
             log.exception("gap reconcile failed for %s", ev.symbol)
             self.db.log_event("gap_reconcile_error", ev.symbol, {"error": repr(e)}, self.now_ms())
-            return
-        self._persist_closed(await self.broker.reconcile_gap(ev.symbol, candles))
 
     def _persist_closed(self, closed) -> None:
         for p in closed:
@@ -122,14 +126,19 @@ class App:
                 self.ledger.on_close(p.pnl, p.closed_at)
 
     async def _run_stream(self) -> None:
+        delay = STREAM_RESTART_S
         while True:
+            started = self.now_ms()
             try:
                 await self.stream_factory(self.cfg.symbols, self.states, self.rest, self.on_event, self.cfg.market).run()
                 log.warning("market stream returned; restarting")
             except* Exception as eg:
                 log.error("market stream crashed; restarting", exc_info=eg)
                 self.db.log_event("stream_error", None, {"error": "; ".join(map(repr, eg.exceptions))}, self.now_ms())
-            await asyncio.sleep(STREAM_RESTART_S)
+            if self.now_ms() - started >= STREAM_HEALTHY_MS:
+                delay = STREAM_RESTART_S
+            await self._sleep(delay)
+            delay = min(delay * 2, STREAM_MAX_BACKOFF_S)
             # shortcut: a fresh stream never reports a gap, so reconcile up to now here; the seconds until it
             # reconnects fall inside the still-open 1m candle and are not covered
             now = self.now_ms()

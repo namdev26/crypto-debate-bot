@@ -57,8 +57,8 @@ async def _report(cfg: Config, date_from: str | None, date_to: str | None) -> No
             date_from = datetime.fromtimestamp(first / 1000, z).strftime("%Y-%m-%d") if first else today
         date_to = date_to or today
         start, end = _day_ms(date_from, cfg.tz), day_bounds(_day_ms(date_to, cfg.tz), cfg.tz)[1]
-        name = date_from if date_from == date_to else f"{date_from}_{date_to}"
-        path = ROOT / "reports" / f"report-{name}.html"
+        # never report-YYYY-MM-DD.html: that name is the App's daily report, which skips existing files
+        path = ROOT / "reports" / f"report-{date_from}_{date_to}-manual.html"
         print_summary(await write_report(db, rest, cfg, start, end, path))
         print(f"\nHTML: {path}")
     finally:
