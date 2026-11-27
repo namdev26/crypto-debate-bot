@@ -30,7 +30,7 @@ GAP_RETRIES = 10
 
 
 async def write_report(db, rest, cfg: Config, start_ms: int, end_ms: int, path: Path):
-    r = aggregate(db, start_ms, end_ms, cfg.tz)
+    r = aggregate(db, start_ms, end_ms, cfg.tz, cfg.risk)
     try:
         r.baselines = await baselines(rest, db, cfg.symbols, start_ms, end_ms)
     except Exception:  # baselines need the network; the DB part of the report must still be written

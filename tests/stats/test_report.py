@@ -3,12 +3,15 @@ import re
 
 import pytest
 
+from cdbot.config import RiskCfg
 from cdbot.models import Candle, Position
 from cdbot.stats.report import WARNING, aggregate, baselines, print_summary, render_html
 from cdbot.stats.scoring import H
 from cdbot.storage.db import DB
 
 TZ = "Asia/Ho_Chi_Minh"
+RISK = RiskCfg(loss_floor=-1.0, lock_threshold=1.0, lock_ratio=0.10, lock_step=1.0, safety_factor=0.85,
+               risk_per_trade=0.40, sl_atr_min=0.3, sl_atr_max=3.0, min_rr=1.2, max_positions=2, max_leverage=3)
 DAY = 24 * H
 T0 = 1_700_000_000_000 - 1_700_000_000_000 % DAY  # a UTC midnight
 
@@ -39,7 +42,7 @@ def _five(db):
 def test_aggregate_known_db(tmp_path):
     db = _db(tmp_path)
     _five(db)
-    t = aggregate(db, T0, T0 + DAY, TZ).trading
+    t = aggregate(db, T0, T0 + DAY, TZ, RISK).trading
     assert t["n"] == 5 and t["win_rate"] == 0.6
     assert t["net_pnl"] == pytest.approx(0.62)
     assert t["profit_factor"] == pytest.approx(1.38 / 0.76)
@@ -53,7 +56,7 @@ def test_aggregate_known_db(tmp_path):
 def test_fees_reported_separately(tmp_path):
     db = _db(tmp_path)
     _five(db)
-    t = aggregate(db, T0, T0 + DAY, TZ).trading
+    t = aggregate(db, T0, T0 + DAY, TZ, RISK).trading
     assert t["fees"] == pytest.approx(0.5) and t["funding"] == pytest.approx(0.1)
     assert t["gross_pnl"] == pytest.approx(0.62 + 0.5 - 0.1)  # pnl is already net of fees and funding
 
@@ -62,7 +65,7 @@ def test_slippage_sign_and_groups(tmp_path):
     db = _db(tmp_path)
     _trade(db, T0, 1.0, side="long", entry=100.1)  # filled higher than decision: bad (+10 bps)
     _trade(db, T0 + H, 1.0, side="short", entry=100.1, trigger="1h:rsi=75", symbol="ETHUSDT")  # short fills higher: good
-    t = aggregate(db, T0, T0 + DAY, TZ).trading
+    t = aggregate(db, T0, T0 + DAY, TZ, RISK).trading
     assert t["by_side"]["long"]["avg_slippage_bps"] == pytest.approx(10)
     assert t["by_side"]["short"]["avg_slippage_bps"] == pytest.approx(-10)
     assert set(t["by_trigger"]) == {"4h", "1h"} and set(t["by_symbol"]) == {"BTCUSDT", "ETHUSDT"}
@@ -75,14 +78,14 @@ def test_rejections_floor_days_ops(tmp_path):
     for ts, reason, d in [(T0 + 10, "no_budget", d1), (T0 + 20, "no_budget", d1), (T0 + 30, "size_below_min", d2),
                           (T0 + DAY + 5, "no_budget", d1)]:  # last one is outside the window
         db.insert_risk_check(d, False, reason, None, ts)
-    db.log_event("reconnect", "BTCUSDT", {"gap_start_ms": 1000, "gap_end_ms": 61_000}, T0 + 5)
+    db.log_event("reconnect", "BTCUSDT", {"gap_start_ms": T0 + 1000, "gap_end_ms": T0 + 61_000}, T0 + 5)
     db.log_event("reconnect", "BTCUSDT", "garbage", T0 + 6)
-    r = aggregate(db, T0, T0 + DAY, TZ)
+    r = aggregate(db, T0, T0 + DAY, TZ, RISK)
     assert r.rejections["by_reason"] == {"no_budget": 2, "size_below_min": 1}
     assert r.rejections["by_symbol"]["ETHUSDT"] == {"size_below_min": 1}
     assert r.trading["floor_days"] == 1
     assert r.ops == {"debates_ok": 1, "debates_failed": 1, "avg_duration_ms": 2000, "usage_usd": 0.75,
-                     "downtime_ms": 60_000}
+                     "downtime_ms": 60_000, "downtime_count": 1}
 
 
 def test_prediction_excludes_unscorable_and_calibrates(tmp_path):
@@ -94,7 +97,7 @@ def test_prediction_excludes_unscorable_and_calibrates(tmp_path):
     db.save_score(a, 1, 1, 1, "tp", 0)
     db.save_score(b, 0, 0, 0, "sl", 0)
     db.save_score(c, None, None, None, "unscorable", 0)
-    p = aggregate(db, T0, T0 + DAY, TZ).prediction
+    p = aggregate(db, T0, T0 + DAY, TZ, RISK).prediction
     assert (p["scored"], p["unscorable"]) == (2, 1)
     assert p["accuracy"]["1h"]["n"] == 2 and p["accuracy"]["1h"]["k"] == 1
     assert p["first_touch"] == {"tp": 1, "sl": 1, "none": 0}
@@ -105,7 +108,7 @@ def test_prediction_excludes_unscorable_and_calibrates(tmp_path):
 def test_html_written_and_selfcontained(tmp_path):
     db = _db(tmp_path)
     _five(db)
-    r = aggregate(db, T0, T0 + DAY, TZ)  # baselines missing: must still render
+    r = aggregate(db, T0, T0 + DAY, TZ, RISK)  # baselines missing: must still render
     out = tmp_path / "r.html"
     render_html(r, out)
     s = out.read_bytes().decode("utf-8")
@@ -117,7 +120,7 @@ def test_html_written_and_selfcontained(tmp_path):
 
 def test_print_summary_without_baselines(tmp_path, capsys):
     db = _db(tmp_path)
-    r = aggregate(db, T0, T0 + DAY, TZ)  # empty db: no division by zero anywhere
+    r = aggregate(db, T0, T0 + DAY, TZ, RISK)  # empty db: no division by zero anywhere
     print_summary(r)
     assert WARNING in capsys.readouterr().out
 
@@ -146,7 +149,8 @@ async def test_baselines(tmp_path):
     # though their partial window already shows the hour-30 spike (tp), so an early hit is not cherry-picked.
     assert (a["tp"], a["sl"], a["none"], a["incomplete"], a["skipped"]) == (3, 0, 1, 2, 0) and a["n"] == 4
     assert a["tp_rate"] == 0.75
-    r = aggregate(db, start, end, TZ)
+    assert b["last_close"] == pytest.approx(100.0 + 23 * 0.1)  # mark for positions still open at the end
+    r = aggregate(db, start, end, TZ, RISK)
     r.baselines = {"BTCUSDT": b}
     print_summary(r)
 
@@ -162,7 +166,7 @@ def test_direction_split_pending_open_positions(tmp_path):
     db.upsert_position(Position(0, "BTCUSDT", "long", 1, 100, 95, 110, T0 + 5, T0 + DAY, status="closed",
                                 closed_at=T0 + DAY + 1, pnl=1.0))  # closed after the window: still open at its end
     db.upsert_position(Position(0, "BTCUSDT", "long", 1, 100, 95, 110, T0 + DAY + 9, T0 + 2 * DAY))  # opened later
-    r = aggregate(db, T0, T0 + DAY, TZ)
+    r = aggregate(db, T0, T0 + DAY, TZ, RISK)
     p = r.prediction
     assert p["pending"] == 1
     assert p["accuracy"]["1h"]["n"] == 4 and p["accuracy"]["1h"]["k"] == 2
@@ -178,6 +182,55 @@ def test_flat_is_not_a_rejection_and_null_reason_safe(tmp_path):
     d = _debate(db, T0 + 1)
     for reason in ("flat", "size_below_min", None):
         db.insert_risk_check(d, False, reason, None, T0 + 2)
-    rj = aggregate(db, T0, T0 + DAY, TZ).rejections
+    rj = aggregate(db, T0, T0 + DAY, TZ, RISK).rejections
     assert rj["total"] == 2 and rj["by_reason"] == {"?": 1, "size_below_min": 1}
     assert rj["by_symbol"]["BTCUSDT"] == {"?": 1, "size_below_min": 1}
+
+
+def test_downtime_is_the_union_of_heartbeat_gaps_and_reconnects(tmp_path):
+    db = _db(tmp_path)
+    s = 1000
+    for t in (0, 60, 120, 600, 660, 2400):  # 120 -> 600 and 660 -> 2400 are heartbeat gaps
+        db.log_event("heartbeat", None, None, T0 + t * s)
+    for sym, a, b in [("BTCUSDT", 300, 700), ("ETHUSDT", 310, 690), ("SOLUSDT", 2000, 2100),  # overlapping
+                      ("BTCUSDT", -100, 10)]:  # started before the window: only its part inside counts
+        db.log_event("reconnect", sym, {"gap_start_ms": T0 + a * s, "gap_end_ms": T0 + b * s}, T0 + b * s)
+    o = aggregate(db, T0, T0 + DAY, TZ, RISK).ops
+    # [0,10] + [120,700] + [660,2400] -> [0,10] + [120,2400]
+    assert o["downtime_ms"] == (10 + 2280) * s and o["downtime_count"] == 2
+
+
+def test_daily_pnl_against_the_floor(tmp_path):
+    db = _db(tmp_path)
+    for i, p in enumerate([0.7, 0.2, 0.1, -0.5]):  # peak 1.0 locks floor 1, then P falls to 0.5: breached
+        _trade(db, T0 + i * H, p)
+    _trade(db, T0 + DAY, -0.3)
+    r = aggregate(db, T0 - 7 * H, T0 + 2 * DAY, TZ, RISK)
+    d1, d2 = r.trading["daily"]
+    assert (str(d1["day"]), d1["n"], d1["peak"], d1["floor"]) == ("2023-11-14", 4, 1.0, 1.0)
+    assert d1["net"] == pytest.approx(0.5) and d1["min_margin"] == pytest.approx(-0.5)
+    assert d1["reached"] and d1["breached"]
+    assert (str(d2["day"]), d2["floor"], d2["reached"], d2["breached"]) == ("2023-11-15", -1.0, False, False)
+    assert d2["min_margin"] == pytest.approx(0.7)
+
+
+def test_daily_floor_reached_without_breach(tmp_path):
+    db = _db(tmp_path)
+    _trade(db, T0, -0.995)  # budget used up (P - floor = 0.005) but still above the floor
+    d = aggregate(db, T0, T0 + DAY, TZ, RISK).trading["daily"][0]
+    assert d["reached"] and not d["breached"]
+
+
+def test_open_positions_marked_at_last_close(tmp_path, capsys):
+    db = _db(tmp_path)
+    db.upsert_position(Position(0, "BTCUSDT", "long", 1.0, 100.0, 95, 110, T0 + 5, T0 + DAY, fees=0.05,
+                                funding=-0.01))
+    db.upsert_position(Position(0, "ETHUSDT", "short", 2.0, 50.0, 55, 40, T0 + 5, T0 + DAY))
+    r = aggregate(db, T0, T0 + DAY, TZ, RISK)
+    r.baselines = {"BTCUSDT": {"buy_hold": 0.03, "last_close": 103.0, "always_long": {
+        "tp": 0, "sl": 0, "none": 0, "incomplete": 0, "skipped": 0, "n": 0, "tp_rate": None, "tp_ci": (0, 0)}}}
+    print_summary(r)
+    out = capsys.readouterr().out
+    assert "chưa chốt" in out
+    assert "BTCUSDT | long | 1.0 | 100.0 | 103.0 | 2.9400" in out  # 3 - 0.05 fees - 0.01 funding
+    assert "ETHUSDT | short | 2.0 | 50.0 | n/a | n/a" in out  # no candle for it

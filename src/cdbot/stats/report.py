@@ -9,11 +9,15 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from cdbot.config import RiskCfg
 from cdbot.features import atr
+from cdbot.risk.ledger import day_floor
 from cdbot.stats.scoring import H, brier, calibration, first_touch, wilson
 
 WARNING = "Mẫu nhỏ: xem khoảng tin cậy 95% trước khi kết luận."
 _H4, _DAY, _1M_PER_DAY = 4 * H, 24 * H, 1440
+_HB_GAP_MS = 120_000  # heartbeat every 60 s: a longer silence means the process was down or stalled
+_FLOOR_REACHED = 0.01  # P - floor at or below this: the day's loss budget is used up
 
 
 @dataclass
@@ -70,9 +74,29 @@ def _by(items, key) -> dict:
     return {k: _group_stats(v) for k, v in sorted(g.items())}
 
 
-def _trading(db, start_ms, end_ms, tz) -> dict:
+def _daily(closed, tz, risk: RiskCfg) -> list[dict]:
+    """Replay each local day's closes against the day floor, as the live DayLedger does."""
+    days = defaultdict(list)
+    for p in closed:  # ordered by closed_at
+        days[_local_day(p.closed_at, tz)].append(p.pnl)
+    out = []
+    for day, pnls in sorted(days.items()):
+        P = peak = 0.0
+        margin = P - day_floor(peak, risk)
+        for pnl in pnls:
+            P = round(P + pnl, 8)
+            peak = max(peak, P)
+            margin = min(margin, P - day_floor(peak, risk))
+        floor = day_floor(peak, risk)
+        out.append({"day": day, "n": len(pnls), "net": P, "peak": peak, "floor": floor, "min_margin": margin,
+                    "reached": margin <= _FLOOR_REACHED, "breached": margin < -1e-9})
+    return out
+
+
+def _trading(db, start_ms, end_ms, tz, risk: RiskCfg) -> dict:
     items = []
-    for p in db.closed_positions_between(start_ms, end_ms):
+    closed = db.closed_positions_between(start_ms, end_ms)
+    for p in closed:
         d = db.conn.execute("SELECT trigger, decision_price FROM debates WHERE id=?", (p.debate_id,)).fetchone()
         rc = db.conn.execute("SELECT intent_json FROM risk_checks WHERE debate_id=? AND ok=1 ORDER BY id LIMIT 1",
                              (p.debate_id,)).fetchone()
@@ -86,9 +110,11 @@ def _trading(db, start_ms, end_ms, tz) -> dict:
                       "trigger": trig, "slip_bps": slip, "r": p.pnl / wc if wc and wc > 0 else None})
     floor_days = {_local_day(r["ts"], tz) for r in db.conn.execute(
         "SELECT ts FROM risk_checks WHERE reason='no_budget' AND ts>=? AND ts<?", (start_ms, end_ms))}
-    open_at_end = db.conn.execute("SELECT COUNT(*) FROM positions WHERE opened_at<? AND (closed_at IS NULL OR closed_at>=?)",
-                                  (end_ms, end_ms)).fetchone()[0]
-    return {**_group_stats(items), "floor_days": len(floor_days), "open_at_end": open_at_end, "by_symbol": _by(items, "symbol"),
+    open_at_end = [dict(r) for r in db.conn.execute(
+        "SELECT symbol, side, qty, entry_price, fees, funding FROM positions "
+        "WHERE opened_at<? AND (closed_at IS NULL OR closed_at>=?) ORDER BY id", (end_ms, end_ms))]
+    return {**_group_stats(items), "floor_days": len(floor_days), "open_at_end": len(open_at_end),
+            "open_positions": open_at_end, "daily": _daily(closed, tz, risk), "by_symbol": _by(items, "symbol"),
             "by_side": _by(items, "side"), "by_trigger": _by(items, "trigger")}
 
 
@@ -141,20 +167,30 @@ def _ops(db, start_ms, end_ms) -> dict:
     ds = db.conn.execute("SELECT status, duration_ms, usage_usd FROM debates WHERE ts>=? AND ts<?",
                          (start_ms, end_ms)).fetchall()
     durs = [d["duration_ms"] for d in ds if d["duration_ms"] is not None]
-    down = 0
+    gaps = []
+    hb = [r[0] for r in db.conn.execute("SELECT ts FROM events WHERE kind='heartbeat' AND ts>=? AND ts<? ORDER BY ts",
+                                        (start_ms, end_ms))]
+    gaps += [(a, b) for a, b in zip(hb, hb[1:]) if b - a > _HB_GAP_MS]
     for e in db.conn.execute("SELECT detail FROM events WHERE kind='reconnect' AND ts>=? AND ts<?", (start_ms, end_ms)):
         d = _json(e["detail"]) or {}
         try:
-            down += max(0, int(d["gap_end_ms"]) - int(d["gap_start_ms"]))
+            gaps.append((max(int(d["gap_start_ms"]), start_ms), min(int(d["gap_end_ms"]), end_ms)))
         except (KeyError, TypeError, ValueError):
             pass
+    merged = []  # union: per-symbol reconnects and heartbeat gaps of one outage overlap
+    for a, b in sorted(g for g in gaps if g[1] > g[0]):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    down = sum(b - a for a, b in merged)
     return {"debates_ok": sum(d["status"] == "ok" for d in ds), "debates_failed": sum(d["status"] != "ok" for d in ds),
             "avg_duration_ms": sum(durs) / len(durs) if durs else None,
-            "usage_usd": sum(d["usage_usd"] or 0.0 for d in ds), "downtime_ms": down}
+            "usage_usd": sum(d["usage_usd"] or 0.0 for d in ds), "downtime_ms": down, "downtime_count": len(merged)}
 
 
-def aggregate(db, start_ms, end_ms, tz) -> Report:
-    return Report(start_ms, end_ms, tz, _trading(db, start_ms, end_ms, tz), _prediction(db, start_ms, end_ms),
+def aggregate(db, start_ms, end_ms, tz, risk: RiskCfg) -> Report:
+    return Report(start_ms, end_ms, tz, _trading(db, start_ms, end_ms, tz, risk), _prediction(db, start_ms, end_ms),
                   _rejections(db, start_ms, end_ms), _ops(db, start_ms, end_ms))
 
 
@@ -189,6 +225,7 @@ async def baselines(rest, db, symbols, start_ms, end_ms) -> dict:
         c1h = [c for c in c1h if c.open_time < end_ms]  # Binance endTime is inclusive on open time
         win = [c for c in c1h if c.open_time >= start_ms]
         out[s] = {"buy_hold": win[-1].close / win[0].open - 1 if win else None,
+                  "last_close": win[-1].close if win else None,
                   "always_long": await _always_long(rest, db, s, start_ms, end_ms, c1h)}
     return out
 
@@ -208,6 +245,16 @@ def _group_rows(groups):
              _f(g["expectancy_r"], ".3f"), _f(g["profit_factor"])] for k, g in groups.items()]
 
 
+def _open_rows(t, baselines):
+    rows = []
+    for p in t["open_positions"]:
+        mark = ((baselines or {}).get(p["symbol"]) or {}).get("last_close")
+        sign = 1 if p["side"] == "long" else -1
+        upnl = None if mark is None else sign * p["qty"] * (mark - p["entry_price"]) + p["funding"] - p["fees"]
+        rows.append([p["symbol"], p["side"], p["qty"], p["entry_price"], _f(mark, ""), _f(upnl, ".4f")])
+    return rows
+
+
 def _sections(r: Report) -> list[tuple[str, list[str], list[list]]]:
     t, p, o = r.trading, r.prediction, r.ops
     kv = ["Chỉ số", "Giá trị"]
@@ -220,9 +267,17 @@ def _sections(r: Report) -> list[tuple[str, list[str], list[list]]]:
         ["Profit factor", _f(t["profit_factor"])], ["PnL gộp (trước phí và funding)", _f(t["gross_pnl"], ".4f")],
         ["Tổng phí", _f(t["fees"], ".4f")], ["Tổng funding (+ nhận / - trả)", _f(t["funding"], ".4f")],
         ["PnL ròng (sau phí và funding)", _f(t["net_pnl"], ".4f")], ["Max drawdown", _f(t["max_drawdown"], ".4f")],
-        ["Số ngày chạm sàn (no_budget)", t["floor_days"]], ["Vị thế còn mở lúc kết thúc kỳ", t["open_at_end"]],
+        ["Số ngày có lệnh bị từ chối vì hết ngân sách (no_budget)", t["floor_days"]],
+        ["Vị thế còn mở lúc kết thúc kỳ", t["open_at_end"]],
         ["Chênh lệch giá quyết định → giá khớp (bps, + là bất lợi)",
          f"{_f(t['avg_slippage_bps'])} (n={t['n_slip']})"]]),
+        ("PnL theo ngày so với sàn ngày", ["Ngày", "Số lệnh", "PnL ròng", "Đỉnh", "Sàn cuối ngày",
+                                           "P − sàn thấp nhất", "Chạm sàn (hết ngân sách)", "Thủng sàn"],
+         [[str(d["day"]), d["n"], _f(d["net"], ".4f"), _f(d["peak"], ".4f"), _f(d["floor"]),
+           _f(d["min_margin"], ".4f"), "có" if d["reached"] else "không", "CÓ" if d["breached"] else "không"]
+          for d in t["daily"]]),
+        ("Vị thế chưa chốt lúc kết thúc kỳ (định giá theo giá đóng nến 1h cuối, sau phí đã trả và funding)",
+         ["Cặp", "Chiều", "Khối lượng", "Giá vào", "Giá đánh dấu", "PnL chưa chốt"], _open_rows(t, r.baselines)),
         ("Theo cặp", grp, _group_rows(t["by_symbol"])), ("Theo chiều", grp, _group_rows(t["by_side"])),
         ("Theo nguồn kích hoạt", grp, _group_rows(t["by_trigger"]))]
     s.append(("Độ chính xác dự đoán", ["Mốc", "Đúng hướng [95% CI]"],
@@ -247,7 +302,7 @@ def _sections(r: Report) -> list[tuple[str, list[str], list[list]]]:
     s.append(("Vận hành", kv, [
         ["Tranh luận ok / lỗi", f"{o['debates_ok']} / {o['debates_failed']}"],
         ["Thời gian trung bình (s)", _f(avg_s, ".1f")], ["Tổng usage (USD)", _f(o["usage_usd"], ".4f")],
-        ["Tổng thời gian mất dữ liệu (phút)", _f(o["downtime_ms"] / 60000, ".1f")]]))
+        ["Tổng thời gian mất dữ liệu (phút)", f"{_f(o['downtime_ms'] / 60000, '.1f')} ({o['downtime_count']} lần)"]]))
     if r.baselines is None:
         s.append(("Mốc so sánh", kv, [["Trạng thái", "chưa tính (cần dữ liệu nến từ mạng)"]]))
     else:
