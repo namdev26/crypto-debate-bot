@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import sys
 import time
 from collections.abc import Awaitable, Callable
 
@@ -22,6 +23,7 @@ ENDPOINTS = (
     ("wss://fstream.binance.com/market/stream", ("kline_1h", "kline_4h", "aggTrade", "markPrice@1s")),
 )
 MAX_BACKOFF_S = 60
+ERROR_LOG_EVERY_MS = 60_000  # a bug hit by every message must not flood the log
 
 
 class MarketStream:
@@ -46,6 +48,7 @@ class MarketStream:
         self._connect = connect
         self._now_ms = now_ms
         self._sleep = sleep
+        self._errors: dict[tuple, tuple[int, int]] = {}  # (where, error type) -> (last logged ms, suppressed)
 
     async def backfill(self) -> None:
         for s in self.symbols:
@@ -57,18 +60,28 @@ class MarketStream:
             for url, kinds in self._endpoints:
                 tg.create_task(self._run_endpoint(url, kinds))
 
+    def _log_error(self, msg: str, arg) -> None:
+        """log.exception, at most once per (call site, error type) per minute; reports how many were skipped."""
+        key, now = (msg, type(sys.exc_info()[1])), self._now_ms()
+        last, skipped = self._errors.get(key, (None, 0))
+        if last is not None and now - last < ERROR_LOG_EVERY_MS:
+            self._errors[key] = (last, skipped + 1)
+            return
+        self._errors[key] = (now, 0)
+        log.exception(msg + (f" ({skipped} similar suppressed)" if skipped else ""), arg)
+
     async def _emit(self, ev: Event) -> None:
         try:
             await self.on_event(ev)
         except Exception:  # a handler bug must not look like a socket failure
-            log.exception("on_event failed for %r", ev)
+            self._log_error("on_event failed for %r", ev)
 
     async def _handle(self, raw) -> None:
         try:
             msg = json.loads(raw)
             events = self.states[msg["data"]["s"]].apply_message(msg)
         except Exception:
-            log.exception("skipping bad message: %.200r", raw)
+            self._log_error("skipping bad message: %.200r", raw)
             return
         for ev in events:
             await self._emit(ev)

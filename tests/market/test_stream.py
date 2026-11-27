@@ -236,3 +236,19 @@ async def test_live_default_endpoints_deliver_quotes_and_trades():
             with pytest.raises(asyncio.CancelledError):
                 await task
     assert len(st.candles["1h"]) >= 499 and len(st.candles["4h"]) >= 499  # open candle dropped by REST client
+
+
+async def test_per_message_errors_are_rate_limited(caplog):
+    clock, rec = [0], Recorder()
+    rec.raise_on = {t: ValueError("handler bug") for t in (1, 2, 3, 4)}
+    ms = MarketStream(["BTCUSDT"], {"BTCUSDT": MarketState("BTCUSDT")}, FakeRest(), rec.on_event, CFG,
+                      url="ws://unused", now_ms=lambda: clock[0])
+    for t in (1, 2, 3):
+        clock[0] = t * 1000
+        await ms._handle(_trade(t))
+    await ms._handle("not json")  # a different error type is logged on its own
+    clock[0] = 61_000
+    await ms._handle(_trade(4))
+    logged = [r.getMessage() for r in caplog.records if r.exc_info]
+    assert len(rec.events) == 4 and len(logged) == 3
+    assert "suppressed" not in logged[0] and "2 similar suppressed" in logged[2]
