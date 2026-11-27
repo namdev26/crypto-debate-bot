@@ -76,8 +76,11 @@ class DB:
                 f"INSERT INTO positions({','.join(_NO_ID)}) VALUES({','.join('?' * len(_NO_ID))})",
                 astuple(p)[1:]).lastrowid
         else:
-            self._exec(f"UPDATE positions SET {','.join(c + '=?' for c in _NO_ID)} WHERE id=?",
-                       (*astuple(p)[1:], p.id))
+            cur = self._exec(f"UPDATE positions SET {','.join(c + '=?' for c in _NO_ID)} WHERE id=?",
+                             (*astuple(p)[1:], p.id))
+            if cur.rowcount == 0:  # id set but no row: insert with that id rather than lose the data
+                self._exec(f"INSERT INTO positions({','.join(_POS_COLS)}) VALUES({','.join('?' * len(_POS_COLS))})",
+                           astuple(p))
         return p.id
 
     @staticmethod
@@ -92,9 +95,9 @@ class DB:
                                  (start_ms, end_ms))
         return [self._pos(r) for r in rows]
 
-    def log_event(self, kind, symbol, detail) -> None:
+    def log_event(self, kind, symbol, detail, ts: int | None = None) -> None:
         self._exec("INSERT INTO events(ts,kind,symbol,detail) VALUES(?,?,?,?)",
-                   (int(time.time() * 1000), kind, symbol, _js(detail)))
+                   (ts if ts is not None else int(time.time() * 1000), kind, symbol, _js(detail)))
 
     def last_heartbeat_ms(self) -> int | None:
         return self.conn.execute("SELECT MAX(ts) FROM events WHERE kind='heartbeat'").fetchone()[0]

@@ -74,3 +74,18 @@ def test_1m_cache_dedup(tmp_path):
     assert db.get_1m("BTCUSDT", 0, 180_000) == cs
     assert db.get_1m("BTCUSDT", 60_000, 120_000) == cs[1:2]
     assert db.get_1m("ETHUSDT", 0, 180_000) == []
+
+
+def test_log_event_explicit_ts(tmp_path):
+    db = DB(tmp_path / "t.db")
+    db.init()
+    db.log_event("heartbeat", None, "a", ts=1234)
+    assert db.last_heartbeat_ms() == 1234
+
+
+def test_upsert_position_with_missing_id_inserts(tmp_path):
+    db = DB(tmp_path / "t.db")
+    db.init()
+    p = _pos(id=42)
+    assert db.upsert_position(p) == 42
+    assert db.open_positions() == [p]
