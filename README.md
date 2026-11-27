@@ -63,3 +63,10 @@ Lưu ý: kill switch chỉ dừng giao dịch, không dừng tiến trình, nên
 | Cơ sở dữ liệu | `data\cdbot.sqlite` |
 | Báo cáo HTML | `reports\` |
 | PID bot | `data\bot.pid` |
+
+## Đợt chạy giả lập 7 ngày
+
+- Bắt đầu: **2026-11-27 23:36** (giờ Việt Nam), luật chất lượng `bc5913d` (độ tự tin ≥ 0,60, lợi thế ≥ 0,15R sau phí).
+- Kết thúc dự kiến: **2026-12-04 23:36**.
+- Dữ liệu chạy thử trước đó được cất ở `data\smoke-2026-11-27\` (không tính vào thống kê).
+- Báo cáo tổng kết: `.venv\Scripts\python -m cdbot.cli report --from 2026-11-27 --to 2026-12-04`
