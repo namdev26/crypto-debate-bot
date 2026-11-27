@@ -126,24 +126,58 @@ class FakeRest:
     def __init__(self, c1h, c1m):
         self.c = {"1h": c1h, "1m": c1m}
 
-    async def klines_range(self, symbol, interval, start, end):
-        return [c for c in self.c[interval] if start <= c.open_time < end]
+    async def klines_range(self, symbol, interval, start, end):  # Binance endTime is inclusive on open time
+        return [c for c in self.c[interval] if start <= c.open_time <= end]
 
 
 async def test_baselines(tmp_path):
     db = _db(tmp_path)
     start, end = T0 + 4 * DAY, T0 + 5 * DAY
     c1h = [Candle(t, 100, 101, 99, 100.0 + (t - start) / H * 0.1, 1, t + 3_599_999)
-           for t in range(start - 100 * H, end, H)]  # flat range 2 wide -> ATR ~2; close rises 0.1/h
-    # 1m data stops 12h after `end`; price spikes to 110 (>= any TP) during hour 5 only
-    c1m = [Candle(t, 100, 110 if t // H == (start + 5 * H) // H else 100, 100, 100, 1, t + 59_999)
+           for t in range(start - 100 * H, end + H, H)]  # includes a candle opening exactly at `end`: must be ignored
+    # 1m data stops 12h after `end`; price spikes to 110 (>= any TP) during hours 2 and 30 only
+    spikes = {(start + 2 * H) // H, (start + 30 * H) // H}
+    c1m = [Candle(t, 100, 110 if t // H in spikes else 100, 100, 100, 1, t + 59_999)
            for t in range(start, end + 12 * H, 60_000)]
     b = (await baselines(FakeRest(c1h, c1m), db, ["BTCUSDT"], start, end))["BTCUSDT"]
-    assert b["buy_hold"] == pytest.approx((100.0 + 23 * 0.1) / 100.0 - 1)
+    assert b["buy_hold"] == pytest.approx((100.0 + 23 * 0.1) / 100.0 - 1)  # open of first candle -> close of last < end
     a = b["always_long"]
-    # 7 boundaries (start..end every 4h): +0h,+4h see the spike; +8h,+12h see none; +16h..+24h lack the full 24h
-    assert (a["tp"], a["sl"], a["none"], a["incomplete"], a["skipped"]) == (2, 0, 2, 3, 0) and a["n"] == 4
-    assert a["tp_rate"] == 0.5
+    # 6 boundaries (+0h..+20h; `end` itself excluded). +16h/+20h lack the full 24h of 1m data: incomplete even
+    # though their partial window already shows the hour-30 spike (tp), so an early hit is not cherry-picked.
+    assert (a["tp"], a["sl"], a["none"], a["incomplete"], a["skipped"]) == (3, 0, 1, 2, 0) and a["n"] == 4
+    assert a["tp_rate"] == 0.75
     r = aggregate(db, start, end, TZ)
     r.baselines = {"BTCUSDT": b}
     print_summary(r)
+
+
+def test_direction_split_pending_open_positions(tmp_path):
+    db = _db(tmp_path)
+    mk = lambda act: {"action": act, "confidence": 0.6, "horizon_hours": 4}
+    for act, h1 in [("long", 1), ("long", 0), ("short", 1), ("flat", 0)]:
+        db.save_score(_debate(db, T0 + 1, dec=mk(act)), h1, h1, h1, None if act == "flat" else "tp", 0)
+    _debate(db, T0 + 2, dec=mk("long"))  # ok but not scored yet
+    _debate(db, T0 + 3, dec=None, status="failed")  # failed debates are not "pending"
+    db.upsert_position(Position(0, "BTCUSDT", "long", 1, 100, 95, 110, T0 + 5, T0 + DAY, status="open"))
+    db.upsert_position(Position(0, "BTCUSDT", "long", 1, 100, 95, 110, T0 + 5, T0 + DAY, status="closed",
+                                closed_at=T0 + DAY + 1, pnl=1.0))  # closed after the window: still open at its end
+    db.upsert_position(Position(0, "BTCUSDT", "long", 1, 100, 95, 110, T0 + DAY + 9, T0 + 2 * DAY))  # opened later
+    r = aggregate(db, T0, T0 + DAY, TZ)
+    p = r.prediction
+    assert p["pending"] == 1
+    assert p["accuracy"]["1h"]["n"] == 4 and p["accuracy"]["1h"]["k"] == 2
+    by = p["accuracy_by_action"]
+    assert (by["long"]["1h"]["n"], by["long"]["1h"]["k"]) == (2, 1)
+    assert (by["short"]["1h"]["n"], by["short"]["1h"]["k"]) == (1, 1)
+    assert (by["flat"]["1h"]["n"], by["flat"]["1h"]["k"]) == (1, 0)
+    assert r.trading["open_at_end"] == 2
+
+
+def test_flat_is_not_a_rejection_and_null_reason_safe(tmp_path):
+    db = _db(tmp_path)
+    d = _debate(db, T0 + 1)
+    for reason in ("flat", "size_below_min", None):
+        db.insert_risk_check(d, False, reason, None, T0 + 2)
+    rj = aggregate(db, T0, T0 + DAY, TZ).rejections
+    assert rj["total"] == 2 and rj["by_reason"] == {"?": 1, "size_below_min": 1}
+    assert rj["by_symbol"]["BTCUSDT"] == {"?": 1, "size_below_min": 1}

@@ -86,7 +86,9 @@ def _trading(db, start_ms, end_ms, tz) -> dict:
                       "trigger": trig, "slip_bps": slip, "r": p.pnl / wc if wc and wc > 0 else None})
     floor_days = {_local_day(r["ts"], tz) for r in db.conn.execute(
         "SELECT ts FROM risk_checks WHERE reason='no_budget' AND ts>=? AND ts<?", (start_ms, end_ms))}
-    return {**_group_stats(items), "floor_days": len(floor_days), "by_symbol": _by(items, "symbol"),
+    open_at_end = db.conn.execute("SELECT COUNT(*) FROM positions WHERE opened_at<? AND (closed_at IS NULL OR closed_at>=?)",
+                                  (end_ms, end_ms)).fetchone()[0]
+    return {**_group_stats(items), "floor_days": len(floor_days), "open_at_end": open_at_end, "by_symbol": _by(items, "symbol"),
             "by_side": _by(items, "side"), "by_trigger": _by(items, "trigger")}
 
 
@@ -95,10 +97,18 @@ def _prediction(db, start_ms, end_ms) -> dict:
         "SELECT d.decision_json, s.* FROM scores s JOIN debates d ON d.id=s.debate_id "
         "WHERE d.ts>=? AND d.ts<? AND d.status='ok'", (start_ms, end_ms)).fetchall()
     ok = [r for r in rows if r["first_touch"] != "unscorable"]  # unscorable never enters a denominator
-    acc = {}
-    for name, col in (("1h", "dir_1h"), ("4h", "dir_4h"), ("horizon", "dir_h")):
-        v = [r[col] for r in ok if r[col] is not None]
-        acc[name] = {"n": len(v), "k": sum(v), "rate": sum(v) / len(v) if v else None, "ci": wilson(sum(v), len(v))}
+    def acc_of(rs):
+        out = {}
+        for name, col in (("1h", "dir_1h"), ("4h", "dir_4h"), ("horizon", "dir_h")):
+            v = [r[col] for r in rs if r[col] is not None]
+            out[name] = {"n": len(v), "k": sum(v), "rate": sum(v) / len(v) if v else None, "ci": wilson(sum(v), len(v))}
+        return out
+
+    by_action = {a: acc_of([r for r in ok if (_json(r["decision_json"]) or {}).get("action") == a])
+                 for a in ("long", "short", "flat")}
+    pending = db.conn.execute(
+        "SELECT COUNT(*) FROM debates d WHERE d.ts>=? AND d.ts<? AND d.status='ok' "
+        "AND NOT EXISTS(SELECT 1 FROM scores s WHERE s.debate_id=d.id)", (start_ms, end_ms)).fetchone()[0]
     touch = {t: 0 for t in ("tp", "sl", "none")}
     probs, outs = [], []
     for r in ok:
@@ -109,7 +119,8 @@ def _prediction(db, start_ms, end_ms) -> dict:
                 probs.append(float(conf))
                 outs.append(1 if r["first_touch"] == "tp" else 0)
     nt = sum(touch.values())
-    return {"scored": len(ok), "unscorable": len(rows) - len(ok), "accuracy": acc, "first_touch": touch,
+    return {"scored": len(ok), "unscorable": len(rows) - len(ok), "pending": pending,
+            "accuracy": acc_of(ok), "accuracy_by_action": by_action, "first_touch": touch,
             "tp_rate": touch["tp"] / nt if nt else None, "tp_ci": wilson(touch["tp"], nt),
             "calibration": calibration(probs, outs), "brier": brier(probs, outs), "n_calibrated": len(probs)}
 
@@ -118,9 +129,10 @@ def _rejections(db, start_ms, end_ms) -> dict:
     by_reason, by_symbol = defaultdict(int), defaultdict(lambda: defaultdict(int))
     for r in db.conn.execute(
             "SELECT c.reason, d.symbol FROM risk_checks c LEFT JOIN debates d ON d.id=c.debate_id "
-            "WHERE c.ok=0 AND c.ts>=? AND c.ts<?", (start_ms, end_ms)):
-        by_reason[r["reason"]] += 1
-        by_symbol[r["symbol"] or "?"][r["reason"]] += 1
+            "WHERE c.ok=0 AND COALESCE(c.reason,'?')!='flat' AND c.ts>=? AND c.ts<?", (start_ms, end_ms)):
+        reason = r["reason"] or "?"  # "flat" is a decision to stay out, not a rejection
+        by_reason[reason] += 1
+        by_symbol[r["symbol"] or "?"][reason] += 1
     return {"total": sum(by_reason.values()), "by_reason": dict(sorted(by_reason.items())),
             "by_symbol": {s: dict(sorted(v.items())) for s, v in sorted(by_symbol.items())}}
 
@@ -151,7 +163,7 @@ async def _always_long(rest, db, symbol, start_ms, end_ms, c1h) -> dict:
     df = pd.DataFrame([{"t": c.open_time, "high": c.high, "low": c.low, "close": c.close} for c in c1h],
                       columns=["t", "high", "low", "close"])
     a, idx = atr(df, 14), {t: i for i, t in enumerate(df["t"])}
-    for b in range(-(-start_ms // _H4) * _H4, end_ms + 1, _H4):  # 4h boundaries; entry = the 1h close at b
+    for b in range(-(-start_ms // _H4) * _H4, end_ms, _H4):  # 4h boundaries; entry = the 1h close at b
         i = idx.get(b - H)
         if i is None or i < 14:  # ATR still warming up / candle missing
             out["skipped"] += 1
@@ -161,11 +173,10 @@ async def _always_long(rest, db, symbol, start_ms, end_ms, c1h) -> dict:
         if len(cs) < _1M_PER_DAY:
             db.cache_1m(symbol, await rest.klines_range(symbol, "1m", b, b + _DAY))
             cs = db.get_1m(symbol, b, b + _DAY)
-        res = first_touch("long", entry - x, entry + 1.5 * x, cs)
-        if res == "none" and len(cs) < _1M_PER_DAY:  # window not fully observed: "none" would be premature
+        if len(cs) < _1M_PER_DAY:  # classify by maturity, never by outcome: partial windows are all excluded
             out["incomplete"] += 1
         else:
-            out[res] += 1
+            out[first_touch("long", entry - x, entry + 1.5 * x, cs)] += 1
     n = out["tp"] + out["sl"] + out["none"]
     return {**out, "n": n, "tp_rate": out["tp"] / n if n else None, "tp_ci": wilson(out["tp"], n)}
 
@@ -175,8 +186,9 @@ async def baselines(rest, db, symbols, start_ms, end_ms) -> dict:
     out = {}
     for s in symbols:
         c1h = await rest.klines_range(s, "1h", start_ms - 100 * H, end_ms)  # warm-up for ATR14
+        c1h = [c for c in c1h if c.open_time < end_ms]  # Binance endTime is inclusive on open time
         win = [c for c in c1h if c.open_time >= start_ms]
-        out[s] = {"buy_hold": win[-1].close / win[0].close - 1 if win else None,
+        out[s] = {"buy_hold": win[-1].close / win[0].open - 1 if win else None,
                   "always_long": await _always_long(rest, db, s, start_ms, end_ms, c1h)}
     return out
 
@@ -208,14 +220,18 @@ def _sections(r: Report) -> list[tuple[str, list[str], list[list]]]:
         ["Profit factor", _f(t["profit_factor"])], ["PnL gộp (trước phí và funding)", _f(t["gross_pnl"], ".4f")],
         ["Tổng phí", _f(t["fees"], ".4f")], ["Tổng funding (+ nhận / - trả)", _f(t["funding"], ".4f")],
         ["PnL ròng (sau phí và funding)", _f(t["net_pnl"], ".4f")], ["Max drawdown", _f(t["max_drawdown"], ".4f")],
-        ["Số ngày chạm sàn (no_budget)", t["floor_days"]],
+        ["Số ngày chạm sàn (no_budget)", t["floor_days"]], ["Vị thế còn mở lúc kết thúc kỳ", t["open_at_end"]],
         ["Chênh lệch giá quyết định → giá khớp (bps, + là bất lợi)",
          f"{_f(t['avg_slippage_bps'])} (n={t['n_slip']})"]]),
         ("Theo cặp", grp, _group_rows(t["by_symbol"])), ("Theo chiều", grp, _group_rows(t["by_side"])),
         ("Theo nguồn kích hoạt", grp, _group_rows(t["by_trigger"]))]
     s.append(("Độ chính xác dự đoán", ["Mốc", "Đúng hướng [95% CI]"],
               [[k, _rate(v["k"], v["n"], v["ci"])] for k, v in p["accuracy"].items()]
-              + [["Đã chấm", p["scored"]], ["Không chấm được (loại khỏi mẫu số)", p["unscorable"]]]))
+              + [["Đã chấm", p["scored"]], ["Không chấm được (loại khỏi mẫu số)", p["unscorable"]],
+                 ["Chưa đến hạn chấm (ok, chưa có điểm)", p["pending"]]]))
+    s.append(("Đúng hướng theo hành động", ["Hành động", "1h", "4h", "horizon"],
+              [[a, *(_rate(v[k]["k"], v[k]["n"], v[k]["ci"]) for k in ("1h", "4h", "horizon"))]
+               for a, v in p["accuracy_by_action"].items()]))
     ft = p["first_touch"]
     s.append(("SL/TP chạm trước (long/short)", ["Kết quả", "Số lượng"],
               [["tp", ft["tp"]], ["sl", ft["sl"]], ["none", ft["none"]],
