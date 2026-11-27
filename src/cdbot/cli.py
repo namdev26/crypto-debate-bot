@@ -21,6 +21,25 @@ from cdbot.storage.db import DB
 
 KILL = ROOT / "data" / "KILL"
 PIDFILE = ROOT / "data" / "bot.pid"  # read by scripts/watchdog.ps1
+LOCKFILE = ROOT / "data" / "bot.lock"  # held for the life of `run`: one bot per DB
+
+
+def _acquire_lock(path: Path):
+    """Open file holding an exclusive non-blocking lock on `path`, or None if another process holds it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f  # the OS drops the lock when this process exits, however it exits
 
 
 def _db(cfg: Config) -> DB:
@@ -121,16 +140,26 @@ def main(argv: list[str] | None = None) -> None:
         return
     if cfg.mode != "paper":
         sys.exit("only paper mode is available in phase 1 (config.yaml mode must be 'paper')")
+    lock = _acquire_lock(LOCKFILE)
+    if lock is None:
+        print(f"cdbot is already running (lock held: {LOCKFILE}); not starting a second bot")
+        sys.exit(3)
     keepawake.enable()
     _setup_logging()
     PIDFILE.parent.mkdir(parents=True, exist_ok=True)
-    PIDFILE.write_text(str(os.getpid()))
+    pid = str(os.getpid())
+    PIDFILE.write_text(pid)
     try:
         asyncio.run(_run(cfg))
     except KeyboardInterrupt:
         logging.getLogger(__name__).info("stopped by user")
     finally:
-        PIDFILE.unlink(missing_ok=True)
+        try:  # only our own pid: never delete the pid file of a bot started after us
+            if PIDFILE.read_text().strip() == pid:
+                PIDFILE.unlink()
+        except OSError:
+            pass
+        lock.close()
 
 
 if __name__ == "__main__":

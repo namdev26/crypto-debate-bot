@@ -49,20 +49,53 @@ def test_heartbeat_age_none_exits_1(tmp_path, capsys):
 
 def test_run_writes_and_removes_pidfile(tmp_path, monkeypatch):
     import os
-    cfg = tmp_path / "config.yaml"
-    cfg.write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     seen = {}
 
     async def fake_run(cfg):
         seen["pid"] = (tmp_path / "data" / "bot.pid").read_text()
 
+    cli.main(["--config", _run_env(tmp_path, monkeypatch, fake_run), "run"])
+    assert seen["pid"] == str(os.getpid()) and not (tmp_path / "data" / "bot.pid").exists()
+
+
+def _run_env(tmp_path, monkeypatch, fake_run):
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(cli, "ROOT", tmp_path)
     monkeypatch.setattr(cli, "PIDFILE", tmp_path / "data" / "bot.pid")
+    monkeypatch.setattr(cli, "LOCKFILE", tmp_path / "data" / "bot.lock")
     monkeypatch.setattr(cli, "_run", fake_run)
     monkeypatch.setattr(cli, "_setup_logging", lambda: None)
     monkeypatch.setattr(cli.keepawake, "enable", lambda: None)
-    cli.main(["--config", str(cfg), "run"])
-    assert seen["pid"] == str(os.getpid()) and not (tmp_path / "data" / "bot.pid").exists()
+    return str(cfg)
+
+
+def test_second_bot_exits_3_without_touching_the_db(tmp_path, monkeypatch, capsys):
+    ran = []
+
+    async def fake_run(cfg):
+        ran.append(1)
+
+    cfg = _run_env(tmp_path, monkeypatch, fake_run)
+    held = cli._acquire_lock(tmp_path / "data" / "bot.lock")  # the first bot
+    assert held is not None and cli._acquire_lock(tmp_path / "data" / "bot.lock") is None
+    try:
+        with pytest.raises(SystemExit) as e:
+            cli.main(["--config", cfg, "run"])
+    finally:
+        held.close()
+    assert e.value.code == 3 and ran == [] and "already running" in capsys.readouterr().out
+    assert not (tmp_path / "data" / "cdbot.sqlite").exists() and not (tmp_path / "data" / "bot.pid").exists()
+    cli.main(["--config", cfg, "run"])  # lock released: runs
+    assert ran == [1]
+
+
+def test_pidfile_of_another_process_is_left_alone(tmp_path, monkeypatch):
+    async def fake_run(cfg):
+        (tmp_path / "data" / "bot.pid").write_text("999999")  # e.g. a bot started by the watchdog meanwhile
+
+    cli.main(["--config", _run_env(tmp_path, monkeypatch, fake_run), "run"])
+    assert (tmp_path / "data" / "bot.pid").read_text() == "999999"
 
 
 def test_heartbeat_age_missing_db_prints_none_without_creating_it(tmp_path, capsys):

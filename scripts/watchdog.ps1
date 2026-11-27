@@ -37,6 +37,7 @@ if ($code -eq 0 -and $out -match '^\d+$') { $age = [int]$out }
 elseif (-not ($code -eq 1 -and $out -eq 'none')) {
     # never kill a possibly healthy bot because the check itself failed
     Write-Log "heartbeat-age failed (exit $code): $out -> doing nothing"
+    if (-not $DryRun) { Send-Toast "cdbot watchdog: heartbeat check failed (exit $code), bot not checked" }
     exit 0
 }
 
@@ -58,6 +59,11 @@ if ($bot) {
     # startup (REST + backfill) takes a while before the first heartbeat; the old heartbeat in the DB is stale
     if ($up.TotalMinutes -lt $GraceMinutes) { Write-Host "ok: pid $botPid started $([int]$up.TotalSeconds)s ago, grace period"; exit 0 }
     if ($null -ne $age -and $age -le 180) { Write-Host "ok: pid $botPid, heartbeat ${age}s ago"; exit 0 }
+}
+# a fresh heartbeat means some bot is alive even if bot.pid is missing or wrong: never start a second one
+if (-not $bot -and $null -ne $age -and $age -le 180) {
+    Write-Log "heartbeat ${age}s ago but pid file gives no bot (pid=$botPid) -> not starting another"
+    exit 0
 }
 
 $reason = "heartbeat age=$(if ($null -eq $age) { 'none' } else { "${age}s" }), pid=$botPid bot-alive=$([bool]$bot)"
