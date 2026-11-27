@@ -1,0 +1,39 @@
+symbols: [BTCUSDT, ETHUSDT, SOLUSDT]
+tz: Asia/Ho_Chi_Minh
+mode: paper
+db_path: data/cdbot.sqlite
+paper:
+  initial_balance: 100
+  taker_fee: 0.0005
+  maker_fee: 0.0002
+  slippage: 0.0002
+risk:
+  loss_floor: -1.0
+  lock_threshold: 1.0
+  lock_ratio: 0.10
+  lock_step: 1.0
+  safety_factor: 0.85
+  risk_per_trade: 0.40
+  sl_atr_min: 0.3
+  sl_atr_max: 3.0
+  min_rr: 1.2
+  max_positions: 2
+  max_leverage: 3
+trigger:
+  rsi_low: 30
+  rsi_high: 70
+  vol_mult: 2.0
+  swing_lookback: 20
+  max_debates_per_day: 40
+debate:
+  model: opus
+  fallback_model: sonnet
+  effort: medium
+  rounds: 1
+  timeout_s: 180
+  retries: 1
+  role_models: {}
+market:
+  stale_s: 60
+  reconnect_hours: 23
+  backfill_limit: 500

@@ -1,0 +1,83 @@
+from dataclasses import dataclass, field
+import yaml
+
+
+@dataclass(frozen=True)
+class PaperCfg:
+    initial_balance: float
+    taker_fee: float
+    maker_fee: float
+    slippage: float
+
+
+@dataclass(frozen=True)
+class RiskCfg:
+    loss_floor: float
+    lock_threshold: float
+    lock_ratio: float
+    lock_step: float
+    safety_factor: float
+    risk_per_trade: float
+    sl_atr_min: float
+    sl_atr_max: float
+    min_rr: float
+    max_positions: int
+    max_leverage: float
+
+
+@dataclass(frozen=True)
+class TriggerCfg:
+    rsi_low: float
+    rsi_high: float
+    vol_mult: float
+    swing_lookback: int
+    max_debates_per_day: int
+
+
+@dataclass(frozen=True)
+class DebateCfg:
+    model: str
+    fallback_model: str
+    effort: str
+    rounds: int
+    timeout_s: int
+    retries: int
+    role_models: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class MarketCfg:
+    stale_s: int
+    reconnect_hours: int
+    backfill_limit: int
+
+
+@dataclass(frozen=True)
+class Config:
+    symbols: list[str]
+    paper: PaperCfg
+    risk: RiskCfg
+    trigger: TriggerCfg
+    debate: DebateCfg
+    market: MarketCfg
+    tz: str
+    db_path: str
+    mode: str
+
+
+def load_config(path: str = "config.yaml") -> Config:
+    with open(path, encoding="utf-8") as f:
+        d = yaml.safe_load(f)
+    if d["mode"] not in ("paper", "live"):
+        raise ValueError(f"mode must be 'paper' or 'live', got {d['mode']!r}")
+    return Config(
+        symbols=list(d["symbols"]),
+        paper=PaperCfg(**d["paper"]),
+        risk=RiskCfg(**d["risk"]),
+        trigger=TriggerCfg(**d["trigger"]),
+        debate=DebateCfg(**d["debate"]),
+        market=MarketCfg(**d["market"]),
+        tz=d["tz"],
+        db_path=d["db_path"],
+        mode=d["mode"],
+    )

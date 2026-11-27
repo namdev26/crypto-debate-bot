@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cdbot"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["httpx", "websockets", "pandas", "pyyaml", "tzdata"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "respx"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = '-m "not live"'
+markers = ["live: hits real network/services; excluded by default"]
