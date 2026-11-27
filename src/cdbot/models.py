@@ -70,6 +70,7 @@ class Position:
     closed_at: int | None = None
     close_reason: str | None = None
     pnl: float | None = None
+    debate_id: int | None = None
 
 
 @dataclass(frozen=True)
