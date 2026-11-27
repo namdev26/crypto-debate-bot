@@ -154,3 +154,21 @@ def test_leverage_exceeded(ledger):
     assert run(ledger, balance=0.0).reason == "leverage_exceeded"
     # open margin 3000*0.011/3 = 11 eats the whole free balance
     assert run(ledger, opens=[pos()], balance=11.0).reason == "leverage_exceeded"
+
+
+@pytest.mark.parametrize("kw", [
+    dict(atr=None), dict(atr=float("nan")), dict(atr=0), dict(atr=float("inf")),
+    dict(quote=Quote(0.0, 3000.0, T)), dict(quote=Quote(3000.0, float("inf"), T)),
+    dict(quote=Quote(float("nan"), 3000.0, T)), dict(balance=float("nan")),
+])
+def test_bad_market_data(ledger, kw):
+    assert run(ledger, **kw).reason == "bad_market_data"
+
+
+def test_bad_market_data_order(ledger):
+    assert run(ledger, atr=None, stale=True).reason == "stale"
+    assert run(ledger, atr=None, opens=[pos("BTCUSDT"), pos("SOLUSDT")]).reason == "bad_market_data"
+
+
+def test_nan_open_position_fails_closed(ledger):
+    assert run(ledger, opens=[pos(entry=float("nan"))]).reason == "no_budget"

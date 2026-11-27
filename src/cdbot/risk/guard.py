@@ -43,6 +43,9 @@ def evaluate(decision: Decision, *, symbol: str, quote: Quote, atr_1h: float, fi
         return _no("killed")
     if stale:
         return _no("stale")
+    px = (_num(atr_1h), _num(quote.bid), _num(quote.ask), _num(balance))
+    if None in px or px[0] <= 0 or px[1] <= 0 or px[2] <= 0:
+        return _no("bad_market_data")
     if len(open_positions) >= r.max_positions:
         return _no("max_positions")
     if any(p.symbol == symbol for p in open_positions):
@@ -68,14 +71,14 @@ def evaluate(decision: Decision, *, symbol: str, quote: Quote, atr_1h: float, fi
         return _no("rr_too_low")
 
     available = ledger.budget() - sum(worst_case(p.qty, p.entry_price, p.stop_loss, fees) for p in open_positions)
-    if available <= 0:
+    if not available > 0:  # `not >` so NaN fails closed
         return _no("no_budget")
     qty = floor_to_step(min(r.risk_per_trade, available) / _per_unit(entry, sl, fees), filters.step_size)
     if qty == 0 or qty * entry < filters.min_notional:
         return _no("size_below_min")
 
     free = balance - sum(p.entry_price * p.qty / r.max_leverage for p in open_positions)
-    if free <= 0 or qty * entry / free > r.max_leverage:
+    if not free > 0 or qty * entry / free > r.max_leverage:
         return _no("leverage_exceeded")
 
     intent = OrderIntent(uuid.uuid4().hex, symbol, side, qty, entry, sl, tp, int(hours),
