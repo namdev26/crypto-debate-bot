@@ -51,6 +51,8 @@ main { padding: 8px 20px 40px; display: grid; gap: 16px; }
   border: 1px solid var(--ring); white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .chip.strong { font-weight: 600; }
+button.chip { background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+button.chip[aria-pressed="true"] { border-color: var(--ink); }
 .bad { border-color: var(--critical); }
 .okc { border-color: var(--good); }
 .empty { color: var(--ink-2); padding: 24px 0; text-align: center; }
@@ -114,6 +116,11 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const REFRESH_MS = 15000;
 let TZ = "Asia/Ho_Chi_Minh";
 let selected = null;
+let lang = "vi";            // detail text language; English is the source
+let cur = null;             // detail currently shown
+const trans = {};           // debate id -> {status: pending|ok|failed|skipped, items, error}
+const real = {};            // debate id -> {at, data}
+const REALITY_MS = 60000;
 const last = {};  // section -> JSON string last rendered: unchanged data is not re-rendered (keeps scroll, open <details>)
 
 function el(tag, attrs, ...kids) {
@@ -239,13 +246,20 @@ function renderFeed(list) {
         el("span", {class: "chip"}, triggerText(d.trigger))),
       el("div", {class: "row", style: "margin-top:4px"},
         d.status === "ok" ? actionChip(d.action) : el("span", {class: "chip bad strong"}, "✕ lỗi"),
-        d.status === "ok" ? el("span", {class: "small muted"}, "tin cậy " + pct(d.confidence)) : null, risk),
+        d.status === "ok" ? el("span", {class: "small muted"}, "tin cậy " + pct(d.confidence)) : null, risk, verdictChip(d)),
       out ? el("div", {class: "small muted", style: "margin-top:4px"}, "Kết quả: " + out) : null,
       d.status !== "ok" && d.error ? el("div", {class: "small muted", style: "margin-top:4px"}, d.error) : null);
     b.addEventListener("click", () => select(d.id));
     return b;
   }));
   box.scrollTop = top;
+}
+function verdictChip(d) {  // from the bot's stored score only: the feed never calls Binance
+  if (d.status !== "ok") return null;
+  const s = d.score;
+  if (!s) return el("span", {class: "chip"}, "⏳ đang chờ");
+  if (s.first_touch === "unscorable" || s.dir_h === null) return el("span", {class: "chip"}, "không chấm được");
+  return s.dir_h ? el("span", {class: "chip okc strong"}, "✓ đúng") : el("span", {class: "chip bad strong"}, "✕ sai");
 }
 function select(id) {
   selected = id;
@@ -258,7 +272,11 @@ function select(id) {
 function dl(pairs) {
   return el("dl", {class: "kv"}, ...pairs.filter(p => p).map(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
 }
-function bubble(t) {
+function tx(key, en) {
+  const tr = cur && trans[cur.id];
+  return (lang === "vi" && tr && tr.status === "ok" && tr.items[key]) || en;
+}
+function bubble(t, i) {
   const [name, side] = ROLE[t.role] || [t.role, "center"];
   const o = t.output || {};
   const head = el("div", {class: "row"}, el("span", {class: "who"}, name),
@@ -271,7 +289,7 @@ function bubble(t) {
       el("tr", {}, el("th", {}, ""), el("th", {class: "num"}, "SL đề xuất"), el("th", {class: "num"}, "TP đề xuất")),
       el("tr", {}, el("td", {}, "Nếu LONG"), el("td", {class: "num"}, price(o.stop_loss_long)), el("td", {class: "num"}, price(o.take_profit_long))),
       el("tr", {}, el("td", {}, "Nếu SHORT"), el("td", {class: "num"}, price(o.stop_loss_short)), el("td", {class: "num"}, price(o.take_profit_short))))),
-      el("p", {}, o.notes || ""));
+      el("p", {}, tx(`t${i}.notes`, o.notes || "")));
     return b;
   }
   if (t.role === "judge") {
@@ -279,7 +297,7 @@ function bubble(t) {
     return b;  // the full Decision card follows the chat
   }
   head.append(actionChip(o.stance), meter(o.confidence));
-  b.append(el("p", {}, o.argument || ""));
+  b.append(el("p", {}, tx(`t${i}.argument`, o.argument || "")));
   return b;
 }
 function renderDetail(d) {
@@ -287,18 +305,19 @@ function renderDetail(d) {
   const kids = [el("h2", {}, `#${d.id} · ${d.symbol} · ${when(d.ts)}`),
     el("div", {class: "row"}, el("span", {class: "chip"}, triggerText(d.trigger)),
       el("span", {class: "chip " + (d.status === "ok" ? "okc" : "bad")}, d.status === "ok" ? "hoàn tất" : "lỗi"),
-      el("span", {class: "small muted"}, `${fmt((d.duration_ms || 0) / 1000, 1)} giây`))];
+      el("span", {class: "small muted"}, `${fmt((d.duration_ms || 0) / 1000, 1)} giây`)), langBar(d)];
   if (d.status !== "ok") kids.push(el("p", {class: "chip bad", style: "white-space:normal;padding:6px 10px"}, "Lỗi: " + (d.error || "?")));
   const said = d.transcript || [];  // already in speaking order (ROLE_ORDER, rebuttals repeated per round)
   kids.push(el("h3", {}, "Diễn biến tranh luận"),
-    said.length ? el("div", {class: "chat"}, said.map(bubble)) : el("div", {class: "empty"}, "Không có lời thoại."));
+    said.length ? el("div", {class: "chat"}, said.map((t, i) => bubble(t, i))) : el("div", {class: "empty"}, "Không có lời thoại."));
   const dec = d.decision;
   if (dec) kids.push(el("h3", {}, "Quyết định của trọng tài"), el("div", {class: "bubble judge"}, dl([
     ["Hành động", actionChip(dec.action)], ["Độ tin cậy", meter(dec.confidence)],
     ["Giá tham chiếu", price(d.decision_price)], ["Cắt lỗ (SL)", price(dec.stop_loss)], ["Chốt lời (TP)", price(dec.take_profit)],
     ["Thời hạn", `${dec.horizon_hours ?? "—"} giờ`],
-    ["Lý do chính", el("ul", {style: "margin:0;padding-left:18px"}, (dec.key_reasons || []).map(r => el("li", {}, r)))],
-    ["Vô hiệu khi", dec.invalidation || "—"]])));
+    ["Lý do chính", el("ul", {style: "margin:0;padding-left:18px"}, (dec.key_reasons || []).map((r, j) => el("li", {}, tx(`d.reason${j}`, r))))],
+    ["Vô hiệu khi", tx("d.invalidation", dec.invalidation || "—")]])));
+  if (d.status === "ok" && dec) kids.push(el("h3", {}, "Thực tế sau đó"), realitySection(d));
   if (d.status === "ok") {
     const r = d.risk, it = (r && r.intent) || {};
     kids.push(el("h3", {}, "RiskGuard"), !r ? el("div", {class: "muted"}, "Chưa có kết quả kiểm tra.") : dl([
@@ -318,17 +337,130 @@ function renderDetail(d) {
     ["Đúng hướng sau 1h", dirText(d.score.dir_1h)], ["Đúng hướng sau 4h", dirText(d.score.dir_4h)],
     ["Đúng hướng sau horizon", dirText(d.score.dir_h)], ["SL/TP chạm trước", d.score.first_touch || "—"]]));
   else if (d.status === "ok") kids.push(el("p", {class: "small muted"}, "Chưa đến hạn chấm điểm dự đoán."));
-  kids.push(el("details", {}, el("summary", {}, "Dữ liệu thị trường đưa cho AI (features)"), el("pre", {}, d.features_text || "")));
+  const wasOpen = !!(box.querySelector("details.features") || {}).open;  // keep it open across re-renders
+  kids.push(el("details", {class: "features", open: wasOpen}, el("summary", {}, "Dữ liệu thị trường đưa cho AI (features)"),
+    el("pre", {}, d.features_text || "")));
   box.replaceChildren(...kids);
+}
+function langBar(d) {
+  const tr = trans[d.id];
+  if (d.status !== "ok" || (tr && tr.status === "skipped")) return null;
+  const btn = (code, label) => {
+    const b = el("button", {type: "button", class: "chip" + (lang === code ? " strong" : ""), "aria-pressed": String(lang === code)}, label);
+    b.addEventListener("click", () => { lang = code; if (cur) renderDetail(cur); });
+    return b;
+  };
+  let note = null;
+  if (lang === "vi" && tr) note = tr.status === "pending" ? el("span", {class: "small muted"}, "đang dịch…")
+    : tr.status === "failed" ? el("span", {class: "small muted"}, "chưa dịch được, đang hiện tiếng Anh (" + (tr.error || "?") + ")")
+    : tr.status === "ok" ? el("span", {class: "small muted"}, "bản dịch tự động bằng AI") : null;
+  return el("div", {class: "row", style: "margin-top:6px"}, el("span", {class: "small muted"}, "Ngôn ngữ:"), btn("vi", "Tiếng Việt"), btn("en", "English"), note);
+}
+async function loadTranslation(d, retry) {
+  const t = trans[d.id];
+  if (d.status !== "ok" || (t && (t.status !== "failed" || !retry))) return;
+  trans[d.id] = {status: "pending"};
+  if (cur && cur.id === d.id) renderDetail(cur);
+  try { trans[d.id] = await getJSON(`/api/debates/${d.id}/translation`); }
+  catch (e) { trans[d.id] = {status: "failed", error: e.message}; }
+  if (cur && cur.id === d.id) renderDetail(cur);
+}
+async function loadReality(d, force) {
+  const r = real[d.id];
+  if (d.status !== "ok" || !d.decision) return;
+  if (r && (r.pending || (!force && Date.now() - r.at < REALITY_MS) || (r.data && !r.data.error && r.data.end_ms < r.data.now_ms))) return;
+  real[d.id] = {...(r || {}), pending: true, at: Date.now()};
+  let data;
+  try { data = await getJSON(`/api/debates/${d.id}/reality`); } catch (e) { data = {error: e.message}; }
+  real[d.id] = {at: Date.now(), data};
+  if (cur && cur.id === d.id) renderDetail(cur);
 }
 async function loadDetail(force) {
   if (selected === null) return;
   try {
     const d = await getJSON("/api/debates/" + selected);
-    if (force || changed("detail", d)) { last.detail = JSON.stringify(d); renderDetail(d); }
+    if (force || changed("detail", d)) { last.detail = JSON.stringify(d); cur = d; renderDetail(d); }
+    loadTranslation(d, force);
+    loadReality(d, force);
   } catch (e) {
     document.getElementById("detail").replaceChildren(el("div", {class: "empty"}, "Không tải được chi tiết: " + e.message));
   }
+}
+
+// ---------- reality (what the price did after the debate) ----------
+const HOUR = 3600000;
+const hzName = h => h.key === "horizon" ? `+${h.hours}h (thời hạn)` : "+" + h.key;
+function realitySection(d) {
+  const st = real[d.id], r = st && st.data;
+  if (!r) return el("div", {class: "muted"}, "đang lấy giá từ Binance…");
+  if (r.error) return el("div", {}, el("span", {class: "chip bad"}, "không lấy được giá"), " ", el("span", {class: "small muted"}, r.error));
+  const chips = r.horizons.map(h => !h.matured
+    ? el("span", {class: "chip"}, `${hzName(h)}: chưa tới (${when(h.due_ms)})`)
+    : el("span", {class: "chip " + (h.correct === true ? "okc" : h.correct === false ? "bad" : "")},
+        `${hzName(h)}: ${signed(h.change_pct)}% · ${h.correct === true ? "✓ đúng" : h.correct === false ? "✕ sai" : "—"}`));
+  const ex = r.excursion, atrTxt = v => isNum(v) ? ` (${fmt(v, 2)} ATR)` : "";
+  const rows = [["Giá lúc quyết định → hiện tại", `${price(r.price0)} → ${price(r.price_now)} (${signed(r.change_now_pct)}%)`]];
+  if (r.action === "long" || r.action === "short") {
+    const t = r.first_touch;
+    rows.push(["SL/TP chạm trước", t === "tp" ? "✓ TP chạm trước" : t === "sl" ? "✕ SL chạm trước" : r.touch_final ? "không chạm trong thời hạn" : "chưa chạm"],
+      [`Thuận lợi nhất (MFE, ${ex.window_h}h đầu)`, `${signed(ex.mfe_pct)}%${atrTxt(ex.mfe_atr)}`],
+      [`Bất lợi nhất (MAE, ${ex.window_h}h đầu)`, `${signed(isNum(ex.mae_pct) ? -ex.mae_pct : null)}%${atrTxt(ex.mae_atr)}`]);
+  } else {
+    rows.push(["Flat đúng khi", `giá cuối mốc nằm trong ±0.5 ATR (${price(r.band && r.band[0])} – ${price(r.band && r.band[1])})`],
+      [`Biên độ lên (${ex.window_h}h đầu)`, `${signed(ex.up_pct)}%${atrTxt(ex.up_atr)}`],
+      [`Biên độ xuống (${ex.window_h}h đầu)`, `${signed(ex.down_pct === null ? null : -ex.down_pct)}%${atrTxt(ex.down_atr)}`]);
+  }
+  return el("div", {}, el("div", {class: "row", style: "margin-bottom:8px"}, chips), dl(rows), realityChart(r),
+    tableView(["Mốc", "Lúc", "Giá", "Thay đổi", "Kết quả"], r.horizons.map(h => [hzName(h), when(h.due_ms), h.matured ? price(h.price) : "chưa tới",
+      h.matured ? signed(h.change_pct) + "%" : "—", h.correct === true ? "đúng" : h.correct === false ? "sai" : "—"])));
+}
+function realityChart(r) {
+  const pts = r.series;
+  if (!pts.length) return el("div", {class: "empty"}, "Chưa có nến 1 phút nào đóng sau lúc quyết định.");
+  const RW = 640, RH = 260, P = {l: 64, r: 96, t: 22, b: 24};
+  const t0 = r.ts, t1 = Math.max(r.end_ms, r.ts + r.horizon_h * HOUR);
+  const levels = [r.price0, r.stop_loss, r.take_profit, ...(r.band || [])].filter(isNum);
+  let lo = Math.min(...pts.map(p => p[1]), ...levels), hi = Math.max(...pts.map(p => p[1]), ...levels);
+  const pad = (hi - lo || hi * 0.001) * 0.08; lo -= pad; hi += pad;
+  const x = t => P.l + (t - t0) / (t1 - t0) * (RW - P.l - P.r), y = v => P.t + (hi - v) / (hi - lo) * (RH - P.t - P.b);
+  const svg = sv("svg", {viewBox: `0 0 ${RW} ${RH}`, role: "img", "aria-label": "Giá sau lúc quyết định"});
+  const ticks = niceTicks(lo, hi).filter(v => v >= lo && v <= hi);
+  for (const v of ticks) svg.append(sv("line", {x1: P.l, x2: RW - P.r, y1: y(v), y2: y(v), stroke: "var(--grid)", "stroke-width": 1}),
+    sv("text", {x: P.l - 6, y: y(v) + 4, "text-anchor": "end"}, price(v)));
+  if (r.band) svg.append(sv("rect", {x: P.l, width: RW - P.l - P.r, y: y(r.band[1]), height: y(r.band[0]) - y(r.band[1]), fill: "var(--flat)", "fill-opacity": .12}),
+    sv("text", {x: RW - P.r + 6, y: y(r.band[1]) + 12}, "±0.5 ATR"));
+  const marks = [[r.ts + HOUR, "+1h"], [r.ts + 4 * HOUR, r.horizon_h === 4 ? "+4h (thời hạn)" : "+4h"]];
+  if (r.horizon_h !== 1 && r.horizon_h !== 4) marks.push([r.ts + r.horizon_h * HOUR, `+${r.horizon_h}h (thời hạn)`]);
+  else if (r.horizon_h === 1) marks[0][1] = "+1h (thời hạn)";
+  for (const [t, label] of marks) svg.append(sv("line", {x1: x(t), x2: x(t), y1: P.t - 6, y2: RH - P.b, stroke: "var(--axis)", "stroke-width": 1}),
+    sv("text", {x: x(t) + 3, y: P.t - 10}, label));
+  const level = (v, color, label) => isNum(v) && svg.append(
+    sv("line", {x1: P.l, x2: RW - P.r, y1: y(v), y2: y(v), stroke: color, "stroke-width": 1.5}),
+    sv("text", {x: RW - P.r + 6, y: y(v) + 4}, `${label} ${price(v)}`));
+  level(r.price0, "var(--ink-2)", "Giá QĐ");
+  level(r.stop_loss, "var(--neg)", "SL");
+  level(r.take_profit, "var(--good)", "TP");
+  const dPath = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const lastP = pts[pts.length - 1];
+  svg.append(sv("path", {d: dPath, fill: "none", stroke: "var(--long)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}),
+    sv("circle", {cx: x(lastP[0]), cy: y(lastP[1]), r: 4, fill: "var(--long)", stroke: "var(--surface)", "stroke-width": 2}),
+    sv("text", {x: P.l, y: RH - 6}, when(t0)), sv("text", {x: RW - P.r, y: RH - 6, "text-anchor": "end"}, when(t1)));
+  const cross = sv("line", {y1: P.t, y2: RH - P.b, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden"});
+  const hit = sv("rect", {x: P.l, y: P.t, width: RW - P.l - P.r, height: RH - P.t - P.b, fill: "transparent"});
+  svg.append(cross, hit);
+  hit.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), mx = (e.clientX - b.left) * RW / b.width;
+    const p = pts.reduce((a, c) => Math.abs(x(c[0]) - mx) < Math.abs(x(a[0]) - mx) ? c : a);
+    cross.setAttribute("x1", x(p[0])); cross.setAttribute("x2", x(p[0])); cross.setAttribute("visibility", "visible");
+    showTip(e.clientX, e.clientY, [price(p[1]), `${when(p[0])} · ${signed((p[1] / r.price0 - 1) * 100)}% so với lúc quyết định`]);
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
+  const legend = [["Giá (nến 1 phút)", "var(--long)", true], ["Giá lúc quyết định", "var(--ink-2)", true]];
+  if (isNum(r.stop_loss)) legend.push(["SL", "var(--neg)", true]);
+  if (isNum(r.take_profit)) legend.push(["TP", "var(--good)", true]);
+  if (r.band) legend.push(["Vùng flat ±0.5 ATR", "var(--flat)"]);
+  return el("div", {class: "chart", style: "margin-top:10px"}, el("div", {class: "legend"}, legend.map(([n, c, line]) => {
+    const i = el("i", {class: line ? "line" : null}); i.style.background = c; return el("span", {}, i, n); })), svg);
 }
 
 // ---------- charts ----------

@@ -140,7 +140,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     if a.cmd == "web":  # read-only viewer: no bot lock, no DB.init()
         from cdbot.web import server
-        server.serve(Path(a.db) if a.db else ROOT / cfg.db_path, cfg, a.port)
+        server.serve(Path(a.db) if a.db else ROOT / cfg.db_path, cfg, a.port,
+                     runner=ClaudeRunner(cwd=str(ROOT / "data" / "claude_cwd")))
         return
     if a.cmd == "report":
         asyncio.run(_report(cfg, a.date_from, a.date_to))

@@ -1,4 +1,5 @@
 """Local read-only dashboard: one self-contained page + JSON API over the bot's SQLite file. Binds 127.0.0.1 only."""
+import asyncio
 import json
 import os
 import re
@@ -9,9 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from cdbot.config import Config
+from cdbot.market.rest import BinanceRest
 from cdbot.risk.ledger import DayLedger, day_bounds
 from cdbot.stats.report import aggregate
 from cdbot.storage.db import DB
+from cdbot.web import translate
+from cdbot.web.reality import reality
 
 PAGE = Path(__file__).with_name("page.html")
 _ALIVE_S = 120  # heartbeat every 60 s; same threshold as the report's downtime gaps
@@ -139,8 +143,41 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # on Windows SO_REUSEADDR would let a second server share the port
 
 
-def make_server(db_path, cfg: Config, port: int = 8787) -> ThreadingHTTPServer:
+def make_server(db_path, cfg: Config, port: int = 8787, runner=None, rest_factory=BinanceRest,
+                cache_path=None) -> ThreadingHTTPServer:
+    """runner: a ClaudeRunner-like object for translation (None: translation off). The cache file is the web's
+    own DB (candles, translations), next to the bot's DB by default; the bot's DB is only ever opened read-only."""
     db_path = Path(db_path)
+    cache_path = Path(cache_path) if cache_path else db_path.with_name("web_cache.sqlite")
+    translator = translate.Translator(runner, cfg.debate.fallback_model) if runner else None
+
+    def _reality(d, now):
+        async def go():
+            rest = rest_factory()
+            try:
+                return await reality(d, d["decision"], cache, rest, now)
+            finally:
+                await rest.aclose()
+        cache = _open_cache()
+        try:
+            return asyncio.run(go())
+        finally:
+            cache.close()
+
+    def _translation(d, now):
+        if translator is None:
+            return {"status": "failed", "error": "chức năng dịch chưa bật"}
+        cache = _open_cache()
+        try:
+            return translator.translate(d, cache)
+        finally:
+            cache.close()
+
+    def _open_cache():
+        c = DB(cache_path)
+        c.init()
+        c.conn.execute(translate.DDL)
+        return c
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # quiet: one line per 15 s refresh is noise
@@ -164,7 +201,7 @@ def make_server(db_path, cfg: Config, port: int = 8787) -> ThreadingHTTPServer:
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             routes = {"/api/summary": lambda db, now: summary(db, cfg, now), "/api/debates": lambda db, now: debates(db),
                       "/api/stats": lambda db, now: stats(db, cfg, now), "/api/positions": lambda db, now: positions(db)}
-            m = re.fullmatch(r"/api/debates/(\d+)", path)
+            m = re.fullmatch(r"/api/debates/(\d+)(?:/(reality|translation))?", path)
             fn = routes.get(path) or (m and (lambda db, now: debate(db, int(m.group(1)))))
             if not fn:
                 return self._json(404, {"error": "not found"})
@@ -172,19 +209,25 @@ def make_server(db_path, cfg: Config, port: int = 8787) -> ThreadingHTTPServer:
                 db = DB(db_path, readonly=True)
             except sqlite3.Error as e:
                 return self._json(503, {"error": f"không mở được DB: {e}"})
+            now = _now()
             try:
-                out = fn(db, _now())
+                out = fn(db, now)
             except sqlite3.Error as e:  # e.g. a fresh file before the bot created the schema
                 return self._json(503, {"error": f"lỗi đọc DB: {e}"})
             finally:
-                db.close()
+                db.close()  # before any slow network / claude call
+            if m and m.group(2) and out is not None:
+                try:
+                    out = (_reality if m.group(2) == "reality" else _translation)(out, now)
+                except sqlite3.Error as e:
+                    return self._json(503, {"error": f"lỗi cache web: {e}"})
             return self._json(200, out) if out is not None else self._json(404, {"error": "not found"})
 
     return _Server(("127.0.0.1", port), Handler)
 
 
-def serve(db_path, cfg: Config, port: int = 8787) -> None:
-    srv = make_server(db_path, cfg, port)
+def serve(db_path, cfg: Config, port: int = 8787, runner=None) -> None:
+    srv = make_server(db_path, cfg, port, runner=runner)
     print(f"cdbot dashboard: http://127.0.0.1:{srv.server_address[1]}/  (Ctrl+C để dừng)", flush=True)
     try:
         srv.serve_forever()

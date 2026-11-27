@@ -194,7 +194,8 @@ def test_cli_web_serves_without_taking_the_bot_lock(tmp_path, monkeypatch):
     import cdbot.web.server as server
     seen = {}
     monkeypatch.setattr(cli, "LOCKFILE", tmp_path / "bot.lock")
-    monkeypatch.setattr(server, "serve", lambda db_path, cfg, port: seen.update(db=db_path, port=port))
+    monkeypatch.setattr(server, "serve",
+                        lambda db_path, cfg, port, runner: seen.update(db=db_path, port=port, cwd=runner.cwd))
     cli.main(["web", "--port", "9999", "--db", str(tmp_path / "x.sqlite")])
-    assert seen == {"db": tmp_path / "x.sqlite", "port": 9999}
+    assert seen == {"db": tmp_path / "x.sqlite", "port": 9999, "cwd": str(cli.ROOT / "data" / "claude_cwd")}
     assert not (tmp_path / "bot.lock").exists()
