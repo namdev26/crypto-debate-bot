@@ -167,10 +167,9 @@ def _ops(db, start_ms, end_ms) -> dict:
     ds = db.conn.execute("SELECT status, duration_ms, usage_usd FROM debates WHERE ts>=? AND ts<?",
                          (start_ms, end_ms)).fetchall()
     durs = [d["duration_ms"] for d in ds if d["duration_ms"] is not None]
-    gaps = []
     hb = [r[0] for r in db.conn.execute("SELECT ts FROM events WHERE kind='heartbeat' AND ts>=? AND ts<? ORDER BY ts",
                                         (start_ms, end_ms))]
-    gaps += [(a, b) for a, b in zip(hb, hb[1:]) if b - a > _HB_GAP_MS]
+    gaps = [(a, b) for a, b in zip(hb, hb[1:]) if b - a > _HB_GAP_MS]
     for e in db.conn.execute("SELECT detail FROM events WHERE kind='reconnect' AND ts>=? AND ts<?", (start_ms, end_ms)):
         d = _json(e["detail"]) or {}
         try:
