@@ -1,0 +1,107 @@
+import argparse
+import asyncio
+import logging
+import logging.handlers
+import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from cdbot.app import ROOT, App, write_report
+from cdbot.config import Config, load_config
+from cdbot.debate.runner import ClaudeRunner
+from cdbot.market.rest import BinanceRest
+from cdbot.ops import keepawake
+from cdbot.risk.ledger import day_bounds
+from cdbot.stats.report import print_summary
+from cdbot.storage.db import DB
+
+KILL = ROOT / "data" / "KILL"
+
+
+def _db(cfg: Config) -> DB:
+    db = DB(ROOT / cfg.db_path)  # an absolute db_path stays as is
+    db.init()
+    return db
+
+
+def _setup_logging() -> None:
+    (ROOT / "data" / "logs").mkdir(parents=True, exist_ok=True)
+    fh = logging.handlers.TimedRotatingFileHandler(ROOT / "data" / "logs" / "cdbot.log", when="midnight",
+                                                   backupCount=30, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+                        handlers=[logging.StreamHandler(), fh])
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per REST call is noise
+
+
+async def _run(cfg: Config) -> None:
+    db, rest = _db(cfg), BinanceRest()
+    app = App(cfg, db, rest, ClaudeRunner(cwd=str(ROOT / "data" / "claude_cwd")))
+    try:
+        await app.run()
+    finally:
+        await rest.aclose()
+        db.close()
+
+
+def _day_ms(date: str, tz: str) -> int:
+    return int(datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=ZoneInfo(tz)).timestamp() * 1000)
+
+
+async def _report(cfg: Config, date_from: str | None, date_to: str | None) -> None:
+    db, rest = _db(cfg), BinanceRest()
+    try:
+        z = ZoneInfo(cfg.tz)
+        today = datetime.now(z).strftime("%Y-%m-%d")
+        if date_from is None:  # default: since the bot first ran
+            first = db.conn.execute("SELECT MIN(ts) FROM events").fetchone()[0]
+            date_from = datetime.fromtimestamp(first / 1000, z).strftime("%Y-%m-%d") if first else today
+        date_to = date_to or today
+        start, end = _day_ms(date_from, cfg.tz), day_bounds(_day_ms(date_to, cfg.tz), cfg.tz)[1]
+        name = date_from if date_from == date_to else f"{date_from}_{date_to}"
+        path = ROOT / "reports" / f"report-{name}.html"
+        print_summary(await write_report(db, rest, cfg, start, end, path))
+        print(f"\nHTML: {path}")
+    finally:
+        await rest.aclose()
+        db.close()
+
+
+def main(argv: list[str] | None = None) -> None:
+    if sys.stdout:  # None under pythonw
+        sys.stdout.reconfigure(encoding="utf-8")  # report text is Vietnamese
+    p = argparse.ArgumentParser(prog="cdbot")
+    p.add_argument("--config", default=str(ROOT / "config.yaml"))
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("run").add_argument("--mode", choices=["paper"], default="paper")
+    rp = sub.add_parser("report")
+    rp.add_argument("--from", dest="date_from")
+    rp.add_argument("--to", dest="date_to")
+    sub.add_parser("kill")
+    sub.add_parser("unkill")
+    a = p.parse_args(argv)
+
+    if a.cmd == "kill":
+        KILL.parent.mkdir(parents=True, exist_ok=True)
+        KILL.touch()
+        print(f"kill switch ON: {KILL}")
+        return
+    if a.cmd == "unkill":
+        KILL.unlink(missing_ok=True)
+        print("kill switch OFF")
+        return
+    cfg = load_config(a.config)
+    if a.cmd == "report":
+        asyncio.run(_report(cfg, a.date_from, a.date_to))
+        return
+    if cfg.mode != "paper":
+        sys.exit("only paper mode is available in phase 1 (config.yaml mode must be 'paper')")
+    keepawake.enable()
+    _setup_logging()
+    try:
+        asyncio.run(_run(cfg))
+    except KeyboardInterrupt:
+        logging.getLogger(__name__).info("stopped by user")
+
+
+if __name__ == "__main__":
+    main()

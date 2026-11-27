@@ -30,6 +30,9 @@ class PaperBroker:
     def balance(self) -> float:
         return self._initial + self._realized
 
+    def open_positions(self) -> list[Position]:
+        return list(self._open)
+
     def _close(self, pos: Position, price: float, ts: int, reason: str, fee_rate: float) -> None:
         sign = 1 if pos.side == "long" else -1
         pos.fees += pos.qty * price * fee_rate

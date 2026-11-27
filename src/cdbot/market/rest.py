@@ -22,6 +22,9 @@ class BinanceRest:
         self._now_ms = now_ms
         self._sleep = sleep
 
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
     async def _get(self, path: str, **params):
         params = {k: v for k, v in params.items() if v is not None}
         for attempt in range(MAX_RETRIES + 1):
