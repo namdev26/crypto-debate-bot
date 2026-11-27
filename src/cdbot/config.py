@@ -70,6 +70,9 @@ def load_config(path: str = "config.yaml") -> Config:
         d = yaml.safe_load(f)
     if d["mode"] not in ("paper", "live"):
         raise ValueError(f"mode must be 'paper' or 'live', got {d['mode']!r}")
+    r = d["risk"]
+    if r["max_positions"] * r["risk_per_trade"] > -r["loss_floor"] * r["safety_factor"] + 1e-9:
+        raise ValueError("risk: max_positions x risk_per_trade must not exceed -loss_floor x safety_factor")
     return Config(
         symbols=list(d["symbols"]),
         paper=PaperCfg(**d["paper"]),

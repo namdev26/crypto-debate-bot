@@ -53,7 +53,7 @@ class DayLedger:
         self._add(pnl)
 
     def _add(self, pnl: float) -> None:
-        self.P += pnl
+        self.P = round(self.P + pnl, 8)  # float noise must not keep a 1.0 peak just under the lock threshold
         self.peak = max(self.peak, self.P)
 
     @property

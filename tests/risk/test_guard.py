@@ -85,6 +85,13 @@ def test_open_positions_shrink_budget(ledger):
     assert run(ledger, opens=[pos()]).intent.qty == pytest.approx(0.008)
 
 
+def test_accrued_funding_cost_consumes_budget(ledger):
+    paid, received = pos(), pos()
+    paid.funding, received.funding = -0.2, 5.0
+    assert run(ledger, opens=[paid]).intent.qty == pytest.approx(0.008)  # 0.85 - 0.376 - 0.2 = 0.274
+    assert run(ledger, opens=[received]).intent.qty == pytest.approx(0.011)  # funding received is not budget
+
+
 def test_no_budget_when_exhausted(ledger):
     assert run(ledger, opens=[pos(qty=0.03)]).reason == "no_budget"  # open worst case 1.03 > 0.85
     ledger.on_close(-1.0, T)

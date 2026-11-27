@@ -57,6 +57,12 @@ def test_lock_after_profit(ledger):
     assert ledger.floor == 1 and ledger.budget() == pytest.approx(0.425)
 
 
+def test_float_noise_does_not_hide_the_lock(ledger):
+    for pnl in (0.7, 0.2, 0.1):  # sums to 0.9999999999999999 in raw floats
+        ledger.on_close(pnl, T)
+    assert ledger.P == 1.0 and ledger.peak == 1.0 and ledger.floor == 1
+
+
 def test_floor_never_decreases(ledger):
     ledger.on_close(20, T)
     ledger.on_close(-15, T)

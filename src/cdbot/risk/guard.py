@@ -70,7 +70,9 @@ def evaluate(decision: Decision, *, symbol: str, quote: Quote, atr_1h: float, fi
     if abs(tp - entry) / dist < r.min_rr * (1 - _TOL):
         return _no("rr_too_low")
 
-    available = ledger.budget() - sum(worst_case(p.qty, p.entry_price, p.stop_loss, fees) for p in open_positions)
+    # accrued funding paid is already lost if the position stops out; funding received is not counted as budget
+    available = ledger.budget() - sum(worst_case(p.qty, p.entry_price, p.stop_loss, fees) - min(0.0, p.funding)
+                                      for p in open_positions)
     if not available > 0:  # `not >` so NaN fails closed
         return _no("no_budget")
     qty = floor_to_step(min(r.risk_per_trade, available) / _per_unit(entry, sl, fees), filters.step_size)
