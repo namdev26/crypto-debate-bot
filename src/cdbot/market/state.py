@@ -56,6 +56,8 @@ class MarketState:
     def apply_message(self, msg: dict) -> list[Event]:
         d = msg["data"]
         e = d["e"]
+        if e != "bookTicker":  # staleness tracks the market socket (trades drive SL/TP), not quotes
+            self.last_tick_ms = d["T"] if e == "aggTrade" else d["E"]
         if e == "kline":
             k = d["k"]
             dq = self.candles[k["i"]]
@@ -66,11 +68,9 @@ class MarketState:
             return [CandleClosed(self.symbol, k["i"], c)]
         if e == "bookTicker":
             self.quote = Quote(float(d["b"]), float(d["a"]), d["T"])
-            self.last_tick_ms = d["T"]
             return [QuoteUpdate(self.symbol, self.quote)]
         if e == "aggTrade":
             self.last_trade = (float(d["p"]), d["T"])
-            self.last_tick_ms = d["T"]
             return [Trade(self.symbol, *self.last_trade)]
         if e == "markPriceUpdate":
             out: list[Event] = []
@@ -91,3 +91,6 @@ class MarketState:
 
     def is_stale(self, now_ms: int, stale_s: int) -> bool:
         return now_ms - self.last_tick_ms > stale_s * 1000
+
+    def quote_stale(self, now_ms: int, stale_s: int) -> bool:
+        return self.quote is None or now_ms - self.quote.ts > stale_s * 1000

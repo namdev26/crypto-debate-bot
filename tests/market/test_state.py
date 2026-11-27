@@ -40,11 +40,39 @@ def test_quote_and_trade_update_last_tick():
         QuoteUpdate("BTCUSDT", Quote(float(bt["b"]), float(bt["a"]), bt["T"]))
     ]
     assert st.quote == Quote(float(bt["b"]), float(bt["a"]), bt["T"])
-    assert st.last_tick_ms == bt["T"]
+    assert st.last_tick_ms == 0  # quotes come from the public socket and do not count as market ticks
     tr = _first("aggTrade")["data"]
     assert st.apply_message({"stream": "btcusdt@aggTrade", "data": tr}) == [Trade("BTCUSDT", float(tr["p"]), tr["T"])]
     assert st.last_trade == (float(tr["p"]), tr["T"])
     assert st.last_tick_ms == tr["T"]
+    mp = _first("markPrice@1s")
+    st.apply_message(mp)
+    assert st.last_tick_ms == mp["data"]["E"]
+    kl = _first("kline_1h", closed=False)
+    kl["data"]["E"] = mp["data"]["E"] + 1000
+    st.apply_message(kl)
+    assert st.last_tick_ms == kl["data"]["E"]
+
+
+def test_bookticker_alone_goes_stale():
+    st = MarketState("BTCUSDT")
+    base = _first("bookTicker")
+    for i in range(62):  # one quote per second for 61s, no market-socket messages
+        m = copy.deepcopy(base)
+        m["data"]["T"] = m["data"]["E"] = i * 1000
+        st.apply_message(m)
+    assert st.is_stale(61_000, 60) is True
+    assert st.quote_stale(61_000, 60) is False
+
+
+def test_quote_stale():
+    st = MarketState("BTCUSDT")
+    assert st.quote_stale(0, 60) is True  # no quote yet
+    m = _first("bookTicker")
+    m["data"]["T"] = 1_000
+    st.apply_message(m)
+    assert st.quote_stale(61_000, 60) is False
+    assert st.quote_stale(61_001, 60) is True
 
 
 def test_stale_after_60s():
