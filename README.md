@@ -6,6 +6,16 @@ Bot paper-trading Binance chạy tự động bằng Python.
 
 Chạy mọi lệnh từ thư mục gốc repo, dùng `.venv\Scripts\python`.
 
+### Kiểm tra trước khi để bot chạy nhiều ngày
+
+Watchdog chỉ chạy khi bạn đang đăng nhập Windows, nên máy phải giữ phiên đăng nhập suốt đợt chạy.
+
+- [ ] Tạm dừng Windows Update 2 tuần (Settings → Windows Update → Pause updates), để máy không tự khởi động lại.
+- [ ] Tắt Sleep và Hibernate khi cắm sạc (Settings → System → Power: "When plugged in" → Never; `powercfg /hibernate off`).
+- [ ] Giữ tài khoản đăng nhập: không Sign out; nếu máy có thể khởi động lại thì bật tự đăng nhập (auto sign-in).
+- [ ] Đã cài watchdog (`scripts\install_watchdog.ps1`) và `-DryRun` báo bot khỏe.
+- [ ] Mỗi ngày mở báo cáo mới trong `reports\` và xem `data\watchdog.log`; bot dừng ghi heartbeat khi mất dữ liệu thị trường quá 10 phút để watchdog khởi động lại.
+
 ### Chạy bot
 
 ```
@@ -13,6 +23,7 @@ Chạy mọi lệnh từ thư mục gốc repo, dùng `.venv\Scripts\python`.
 ```
 
 Bot ghi heartbeat vào SQLite mỗi 60 giây và ghi PID vào `data\bot.pid` (xóa khi thoát bình thường).
+Mỗi lúc chỉ chạy được một bot: bot giữ khóa `data\bot.lock`; lần chạy thứ hai in thông báo và thoát mã 3.
 Kiểm tra lần heartbeat gần nhất: `.venv\Scripts\python -m cdbot.cli heartbeat-age` (in số giây; in `none` và thoát mã 1 nếu chưa có).
 
 ### Báo cáo
@@ -32,7 +43,7 @@ In tóm tắt ra màn hình và ghi file HTML vào `reports\`. Báo cáo ngày d
 
 Watchdog là Scheduled Task `cdbot-watchdog`, chạy mỗi 5 phút và khi đăng nhập, chỉ khi bạn đang đăng nhập.
 Nếu heartbeat cũ hơn 180 giây hoặc `data\bot.pid` không còn là tiến trình python đang chạy, nó dừng tiến trình treo (nếu có), chạy lại bot ở chế độ ẩn và hiện thông báo (BurntToast nếu có, không thì `msg`).
-Bot đang khỏe thì watchdog không làm gì.
+Bot đang khỏe thì watchdog không làm gì. Heartbeat còn mới (≤ 180 giây) thì watchdog không bao giờ chạy thêm bot, kể cả khi `data\bot.pid` mất hoặc sai.
 
 - Cài: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_watchdog.ps1`
 - Gỡ: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall_watchdog.ps1`
