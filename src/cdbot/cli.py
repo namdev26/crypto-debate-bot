@@ -2,7 +2,9 @@ import argparse
 import asyncio
 import logging
 import logging.handlers
+import os
 import sys
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,7 @@ from cdbot.stats.report import print_summary
 from cdbot.storage.db import DB
 
 KILL = ROOT / "data" / "KILL"
+PIDFILE = ROOT / "data" / "bot.pid"  # read by scripts/watchdog.ps1
 
 
 def _db(cfg: Config) -> DB:
@@ -76,6 +79,8 @@ def main(argv: list[str] | None = None) -> None:
     rp = sub.add_parser("report")
     rp.add_argument("--from", dest="date_from")
     rp.add_argument("--to", dest="date_to")
+    hp = sub.add_parser("heartbeat-age")
+    hp.add_argument("--db")
     sub.add_parser("kill")
     sub.add_parser("unkill")
     a = p.parse_args(argv)
@@ -90,6 +95,15 @@ def main(argv: list[str] | None = None) -> None:
         print("kill switch OFF")
         return
     cfg = load_config(a.config)
+    if a.cmd == "heartbeat-age":
+        db = DB(a.db) if a.db else _db(cfg)
+        last = db.last_heartbeat_ms()
+        db.close()
+        if last is None:
+            print("none")
+            sys.exit(1)
+        print(int(time.time() - last / 1000))
+        return
     if a.cmd == "report":
         asyncio.run(_report(cfg, a.date_from, a.date_to))
         return
@@ -97,10 +111,14 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("only paper mode is available in phase 1 (config.yaml mode must be 'paper')")
     keepawake.enable()
     _setup_logging()
+    PIDFILE.parent.mkdir(parents=True, exist_ok=True)
+    PIDFILE.write_text(str(os.getpid()))
     try:
         asyncio.run(_run(cfg))
     except KeyboardInterrupt:
         logging.getLogger(__name__).info("stopped by user")
+    finally:
+        PIDFILE.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

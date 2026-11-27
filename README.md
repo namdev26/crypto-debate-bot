@@ -1,0 +1,52 @@
+# cdbot
+
+Bot paper-trading Binance chạy tự động bằng Python.
+
+## Vận hành
+
+Chạy mọi lệnh từ thư mục gốc repo, dùng `.venv\Scripts\python`.
+
+### Chạy bot
+
+```
+.venv\Scripts\python -m cdbot.cli run --mode paper
+```
+
+Bot ghi heartbeat vào SQLite mỗi 60 giây và ghi PID vào `data\bot.pid` (xóa khi thoát bình thường).
+Kiểm tra lần heartbeat gần nhất: `.venv\Scripts\python -m cdbot.cli heartbeat-age` (in số giây; in `none` và thoát mã 1 nếu chưa có).
+
+### Báo cáo
+
+```
+.venv\Scripts\python -m cdbot.cli report [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+```
+
+In tóm tắt ra màn hình và ghi file HTML vào `reports\`. Báo cáo ngày do bot tự tạo cũng nằm trong `reports\`.
+
+### Kill switch
+
+- Dừng giao dịch: `.venv\Scripts\python -m cdbot.cli kill` (tạo file `data\KILL`).
+- Bật lại: `.venv\Scripts\python -m cdbot.cli unkill`.
+
+### Watchdog (tự khởi động lại)
+
+Watchdog là Scheduled Task `cdbot-watchdog`, chạy mỗi 5 phút và khi đăng nhập, chỉ khi bạn đang đăng nhập.
+Nếu heartbeat cũ hơn 180 giây hoặc `data\bot.pid` không còn là tiến trình python đang chạy, nó dừng tiến trình treo (nếu có), chạy lại bot ở chế độ ẩn và hiện thông báo (BurntToast nếu có, không thì `msg`).
+Bot đang khỏe thì watchdog không làm gì.
+
+- Cài: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_watchdog.ps1`
+- Gỡ: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\uninstall_watchdog.ps1`
+- Thử không tác động: `powershell -NoProfile -File scripts\watchdog.ps1 -DryRun`
+
+Lưu ý: kill switch chỉ dừng giao dịch, không dừng tiến trình, nên watchdog không khởi động lại bot vì kill switch.
+Để dừng hẳn bot, gỡ watchdog trước rồi mới tắt tiến trình.
+
+### Vị trí log và dữ liệu
+
+| Thứ | Đường dẫn |
+|---|---|
+| Log bot (xoay theo ngày, giữ 30 ngày) | `data\logs\cdbot.log` |
+| Log watchdog | `data\watchdog.log` |
+| Cơ sở dữ liệu | `data\cdbot.sqlite` |
+| Báo cáo HTML | `reports\` |
+| PID bot | `data\bot.pid` |

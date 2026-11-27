@@ -23,3 +23,43 @@ def test_manual_report_never_takes_the_daily_report_name(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "BinanceRest", FakeRest)
     cli.main(["--config", str(cfg), "report", "--from", "2026-11-26", "--to", "2026-11-26"])
     assert [p.name for p in (tmp_path / "reports").iterdir()] == ["report-2026-11-26_2026-11-26-manual.html"]
+
+
+def _hb_db(tmp_path, age_s):
+    import time
+    from cdbot.storage.db import DB
+    db = DB(tmp_path / "hb.sqlite")
+    db.init()
+    if age_s is not None:
+        db.log_event("heartbeat", None, None, int((time.time() - age_s) * 1000))
+    db.close()
+    return str(tmp_path / "hb.sqlite")
+
+
+def test_heartbeat_age(tmp_path, capsys):
+    cli.main(["heartbeat-age", "--db", _hb_db(tmp_path, 200)])
+    assert abs(int(capsys.readouterr().out) - 200) <= 2
+
+
+def test_heartbeat_age_none_exits_1(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["heartbeat-age", "--db", _hb_db(tmp_path, None)])
+    assert e.value.code == 1 and capsys.readouterr().out.strip() == "none"
+
+
+def test_run_writes_and_removes_pidfile(tmp_path, monkeypatch):
+    import os
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text((ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    seen = {}
+
+    async def fake_run(cfg):
+        seen["pid"] = (tmp_path / "data" / "bot.pid").read_text()
+
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    monkeypatch.setattr(cli, "PIDFILE", tmp_path / "data" / "bot.pid")
+    monkeypatch.setattr(cli, "_run", fake_run)
+    monkeypatch.setattr(cli, "_setup_logging", lambda: None)
+    monkeypatch.setattr(cli.keepawake, "enable", lambda: None)
+    cli.main(["--config", str(cfg), "run"])
+    assert seen["pid"] == str(os.getpid()) and not (tmp_path / "data" / "bot.pid").exists()
