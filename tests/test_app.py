@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 from contextlib import suppress
 from pathlib import Path
@@ -14,7 +15,8 @@ from cdbot.models import Candle, Position, SymbolFilters
 from cdbot.storage.db import DB
 
 ROOT = Path(__file__).resolve().parents[1]
-CFG = load_config(ROOT / "config.yaml")
+# pinned to the fixtures' symbols so the live config's symbol list can change freely
+CFG = dataclasses.replace(load_config(ROOT / "config.yaml"), symbols=["BTCUSDT", "ETHUSDT", "SOLUSDT"])
 H, H4 = 3_600_000, 14_400_000
 T1H = 1_795_784_400_000  # open of the 1h candle in ws_messages.json
 T4H = 1_795_780_800_000  # open of the 4h candle in ws_messages.json

@@ -67,6 +67,7 @@ Lưu ý: kill switch chỉ dừng giao dịch, không dừng tiến trình, nên
 ## Đợt chạy giả lập 7 ngày
 
 - Bắt đầu: **2026-11-27 23:36** (giờ Việt Nam), luật chất lượng `bc5913d` (độ tự tin ≥ 0,60, lợi thế ≥ 0,15R sau phí).
+- 2026-11-28 ~00:10: trước lượt tranh luận đầu tiên, mở rộng lên 6 cặp (thêm XRPUSDT, DOGEUSDT, BNBUSDT) và nâng giới hạn lên 80 lượt/ngày. Khung thời gian giữ nguyên nến 1h/4h.
 - Kết thúc dự kiến: **2026-12-04 23:36**.
 - Dữ liệu chạy thử trước đó được cất ở `data\smoke-2026-11-27\` (không tính vào thống kê).
 - Báo cáo tổng kết: `.venv\Scripts\python -m cdbot.cli report --from 2026-11-27 --to 2026-12-04`

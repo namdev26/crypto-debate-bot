@@ -1,4 +1,4 @@
-symbols: [BTCUSDT, ETHUSDT, SOLUSDT]
+symbols: [BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, BNBUSDT]
 tz: Asia/Ho_Chi_Minh
 mode: paper
 db_path: data/cdbot.sqlite
@@ -26,7 +26,7 @@ trigger:
   rsi_high: 70
   vol_mult: 2.0
   swing_lookback: 20
-  max_debates_per_day: 40
+  max_debates_per_day: 80
 debate:
   model: opus
   fallback_model: sonnet
