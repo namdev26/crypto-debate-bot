@@ -1,0 +1,95 @@
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+
+import httpx
+from websockets.asyncio.client import connect as ws_connect
+from websockets.exceptions import WebSocketException
+
+from cdbot.config import MarketCfg
+from cdbot.market.rest import BinanceRest
+from cdbot.market.state import Event, MarketState, Reconnected
+
+log = logging.getLogger(__name__)
+
+KINDS = ("kline_1h", "kline_4h", "bookTicker", "aggTrade", "markPrice@1s")
+# Binance split USDT-M streams (verified live 2026-11-27): the legacy /stream path now delivers only
+# bookTicker, /public serves bookTicker, /market serves kline/aggTrade/markPrice. Hence two sockets.
+ENDPOINTS = (
+    ("wss://fstream.binance.com/public/stream", ("bookTicker",)),
+    ("wss://fstream.binance.com/market/stream", ("kline_1h", "kline_4h", "aggTrade", "markPrice@1s")),
+)
+MAX_BACKOFF_S = 60
+
+
+class MarketStream:
+    def __init__(
+        self,
+        symbols: list[str],
+        states: dict[str, MarketState],
+        rest: BinanceRest,
+        on_event: Callable[[Event], Awaitable],
+        cfg: MarketCfg,
+        url: str | None = None,
+        connect=ws_connect,
+        now_ms: Callable[[], int] = lambda: int(time.time() * 1000),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ):
+        self.symbols = symbols
+        self.states = states
+        self.rest = rest
+        self.on_event = on_event
+        self.cfg = cfg
+        self._endpoints = ((url, KINDS),) if url else ENDPOINTS
+        self._connect = connect
+        self._now_ms = now_ms
+        self._sleep = sleep
+
+    async def backfill(self) -> None:
+        for s in self.symbols:
+            for interval in ("1h", "4h"):
+                self.states[s].merge_backfill(interval, await self.rest.klines(s, interval, limit=self.cfg.backfill_limit))
+
+    async def run(self) -> None:
+        await asyncio.gather(*(self._run_endpoint(url, kinds) for url, kinds in self._endpoints))
+
+    async def _run_endpoint(self, base: str, kinds: tuple[str, ...]) -> None:
+        url = base + "?streams=" + "/".join(f"{s.lower()}@{k}" for s in self.symbols for k in kinds)
+        owns_gap = "kline_1h" in kinds  # only the kline/trade socket backfills and reports gaps
+        connected, gap_start, delay = False, None, 1
+        while True:
+            proactive = False
+            try:
+                if owns_gap and not connected:  # before the very first connect
+                    await self.backfill()
+                async with self._connect(url) as ws:
+                    if owns_gap and connected:
+                        await self.backfill()
+                        gap_end = self._now_ms()
+                        for s in self.symbols:
+                            await self.on_event(Reconnected(s, gap_start[s], gap_end))
+                    connected, gap_start, delay = True, None, 1
+                    try:
+                        async with asyncio.timeout(self.cfg.reconnect_hours * 3600):
+                            async for raw in ws:
+                                msg = json.loads(raw)
+                                for ev in self.states[msg["data"]["s"]].apply_message(msg):
+                                    await self.on_event(ev)
+                    except TimeoutError:
+                        proactive = True
+                        log.info("proactive reconnect after %sh: %s", self.cfg.reconnect_hours, base)
+                if not proactive:
+                    log.warning("stream closed by server: %s", base)
+            except (OSError, WebSocketException, httpx.HTTPError) as e:
+                log.warning("stream error on %s: %r", base, e)
+            if owns_gap and connected and gap_start is None:  # keep the first value across failed retries
+                gap_start = self._gap_start()
+            if not proactive:
+                await self._sleep(delay)
+                delay = min(delay * 2, MAX_BACKOFF_S)
+
+    def _gap_start(self) -> dict[str, int]:
+        now = self._now_ms()
+        return {s: self.states[s].last_tick_ms or now for s in self.symbols}
