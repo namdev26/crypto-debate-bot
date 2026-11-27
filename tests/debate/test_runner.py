@@ -127,3 +127,14 @@ async def test_runner_missing_exe(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     r = await _run(ClaudeRunner(exe="definitely-not-a-real-claude-exe"))
     assert r.ok is False and r.error
+
+
+def test_exe_falls_back_to_local_bin_when_not_on_path(monkeypatch, tmp_path):
+    exe = tmp_path / ".local" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    monkeypatch.setattr("cdbot.debate.runner.shutil.which", lambda name: None)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert ClaudeRunner().exe == str(exe)
+    exe.unlink()
+    assert ClaudeRunner().exe == "claude"

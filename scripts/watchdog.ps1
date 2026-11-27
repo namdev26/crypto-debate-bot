@@ -1,6 +1,6 @@
 # Restarts the bot when its heartbeat is stale (>180 s) or its process is gone. Run by the cdbot-watchdog task.
-# -DryRun: print what would happen, change nothing. -Db / -PidFile: point at scratch files (tests).
-param([switch]$DryRun, [string]$Db, [string]$PidFile)
+# -DryRun: print what would happen, change nothing. -Db / -PidFile / -GraceMinutes: scratch overrides (tests).
+param([switch]$DryRun, [string]$Db, [string]$PidFile, [int]$GraceMinutes = 10)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -28,30 +28,54 @@ function Send-Toast($msg) {
 Set-Location $root
 $hbArgs = @('-m', 'cdbot.cli', 'heartbeat-age')
 if ($Db) { $hbArgs += @('--db', $Db) }
-$age = $null
+$age = $null  # $null = no heartbeat at all
 try {
-    $out = (& $py @hbArgs 2>$null | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0 -and $out -match '^\d+$') { $age = [int]$out }  # "none" / error -> stale
-} catch { }
+    $out = (& $py @hbArgs 2>&1 | Out-String).Trim()
+    $code = $LASTEXITCODE
+} catch { $out = $_.Exception.Message; $code = -1 }
+if ($code -eq 0 -and $out -match '^\d+$') { $age = [int]$out }
+elseif (-not ($code -eq 1 -and $out -eq 'none')) {
+    # never kill a possibly healthy bot because the check itself failed
+    Write-Log "heartbeat-age failed (exit $code): $out -> doing nothing"
+    exit 0
+}
 
-$botPid = $null
-if (Test-Path $PidFile) { $botPid = [int](Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1) }
-$proc = if ($botPid) { Get-Process -Id $botPid -ErrorAction SilentlyContinue } else { $null }
-$alive = $proc -and $proc.ProcessName -like 'python*'
+# the bot = the pid in bot.pid, but only if that pid is really "cdbot.cli run" (pids get reused)
+$botPid = $null; $bot = $null
+try {
+    if (Test-Path $PidFile) {
+        $botPid = [int](Get-Content $PidFile -TotalCount 1)
+        $bot = Get-CimInstance Win32_Process -Filter "ProcessId=$botPid" -ErrorAction SilentlyContinue
+        if ($bot -and -not ($bot.CommandLine -like '*cdbot.cli*' -and $bot.CommandLine -like '* run*')) {
+            Write-Log "pid $botPid is not the bot ($($bot.Name)), leaving it alone"
+            $bot = $null
+        }
+    }
+} catch { Write-Log "unreadable pid file: $($_.Exception.Message)" }
 
-if ($alive -and $null -ne $age -and $age -le 180) { Write-Host "ok: pid $botPid, heartbeat ${age}s ago"; exit 0 }
+if ($bot) {
+    $up = (Get-Date) - $bot.CreationDate
+    # startup (REST + backfill) takes a while before the first heartbeat; the old heartbeat in the DB is stale
+    if ($up.TotalMinutes -lt $GraceMinutes) { Write-Host "ok: pid $botPid started $([int]$up.TotalSeconds)s ago, grace period"; exit 0 }
+    if ($null -ne $age -and $age -le 180) { Write-Host "ok: pid $botPid, heartbeat ${age}s ago"; exit 0 }
+}
 
-$reason = "heartbeat age=$(if ($null -eq $age) { 'none' } else { "${age}s" }), pid=$botPid alive=$([bool]$alive)"
-if ($alive) {  # running but not beating: hung
+$reason = "heartbeat age=$(if ($null -eq $age) { 'none' } else { "${age}s" }), pid=$botPid bot-alive=$([bool]$bot)"
+if ($bot) {  # running but not beating: hung
     Write-Log "$reason -> stopping hung pid $botPid"
-    if (-not $DryRun) { Stop-Process -Id $botPid -Force }
+    if (-not $DryRun) {
+        try { Stop-Process -Id $botPid -Force } catch { Write-Log "stop failed (already gone?): $($_.Exception.Message)" }
+    }
 }
 Write-Log "$reason -> starting bot"
 if ($DryRun) { exit 0 }
 
-# claude.exe lives in ~\.local\bin; a scheduled task's PATH may lack it
-$env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
-$p = Start-Process -FilePath $py -ArgumentList '-m', 'cdbot.cli', 'run', '--mode', 'paper' `
-    -WorkingDirectory $root -WindowStyle Hidden -PassThru
-Write-Log "started pid $($p.Id)"
+# Created through WMI so the bot lives outside the task's job object: the task's 5-min time limit and
+# IgnoreNew must only ever apply to this script. WMI does not pass our PATH; the bot finds claude.exe itself.
+$cmd = "`"$py`" -m cdbot.cli run --mode paper"
+$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }  # hidden
+$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = $cmd; CurrentDirectory = $root; ProcessStartupInformation = $si }
+if ($r.ReturnValue -ne 0) { Write-Log "start FAILED, Win32_Process.Create returned $($r.ReturnValue)"; exit 1 }
+Write-Log "started pid $($r.ProcessId)"
 Send-Toast "cdbot restarted ($reason)"

@@ -5,6 +5,7 @@ import os
 import shutil
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from cdbot.debate.prompts import SYSTEM_PROMPTS
 
@@ -23,7 +24,9 @@ class ClaudeRunner:
     """One `claude -p` call per role, on the subscription (never --bare: it skips OAuth)."""
 
     def __init__(self, exe: str = "claude", cwd: str = "data/claude_cwd"):
-        self.exe = shutil.which(exe) or exe
+        # the watchdog starts the bot via WMI, whose PATH lacks ~/.local/bin (where claude.exe lives)
+        local = Path(os.environ.get("USERPROFILE") or Path.home()) / ".local" / "bin" / f"{exe}.exe"
+        self.exe = shutil.which(exe) or (str(local) if local.is_file() else exe)
         self.cwd = cwd
 
     async def run(self, system_prompt: str, user_prompt: str, schema: dict, model: str,

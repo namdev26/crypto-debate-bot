@@ -63,3 +63,10 @@ def test_run_writes_and_removes_pidfile(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.keepawake, "enable", lambda: None)
     cli.main(["--config", str(cfg), "run"])
     assert seen["pid"] == str(os.getpid()) and not (tmp_path / "data" / "bot.pid").exists()
+
+
+def test_heartbeat_age_missing_db_prints_none_without_creating_it(tmp_path, capsys):
+    missing = tmp_path / "nope" / "x.sqlite"
+    with pytest.raises(SystemExit) as e:
+        cli.main(["heartbeat-age", "--db", str(missing)])
+    assert e.value.code == 1 and capsys.readouterr().out.strip() == "none" and not missing.parent.exists()

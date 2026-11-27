@@ -3,9 +3,11 @@ import asyncio
 import logging
 import logging.handlers
 import os
+import sqlite3
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from cdbot.app import ROOT, App, write_report
@@ -25,6 +27,18 @@ def _db(cfg: Config) -> DB:
     db = DB(ROOT / cfg.db_path)  # an absolute db_path stays as is
     db.init()
     return db
+
+
+def _last_heartbeat_ms(path: Path) -> int | None:
+    # read-only: never create the file or touch the schema of the live DB
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT MAX(ts) FROM events WHERE kind='heartbeat'").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
 
 
 def _setup_logging() -> None:
@@ -96,9 +110,7 @@ def main(argv: list[str] | None = None) -> None:
         return
     cfg = load_config(a.config)
     if a.cmd == "heartbeat-age":
-        db = DB(a.db) if a.db else _db(cfg)
-        last = db.last_heartbeat_ms()
-        db.close()
+        last = _last_heartbeat_ms(Path(a.db) if a.db else ROOT / cfg.db_path)
         if last is None:
             print("none")
             sys.exit(1)
