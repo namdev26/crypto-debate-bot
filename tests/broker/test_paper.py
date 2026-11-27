@@ -98,11 +98,19 @@ async def test_funding_included_in_pnl():
     assert round(p.pnl, 4) == round(0.4652 - 0.0033, 4)
 
 
-async def test_funding_not_applied_to_position_opened_later_or_closed():
+async def test_funding_not_applied_to_closed_position():
     b, p = await _open()
     await b.on_trade("ETHUSDT", 3045.1, T0 + 2)
     await b.on_funding("ETHUSDT", 0.0001, 3000.0, T0 + 3)
     assert p.funding == 0.0
+
+
+async def test_funding_not_applied_to_position_opened_after_settlement():
+    b, p = await _open()  # opened at T0
+    await b.on_funding("ETHUSDT", 0.0001, 3000.0, T0 - 1)  # settlement time before the open (late event)
+    assert p.funding == 0.0
+    await b.on_funding("ETHUSDT", 0.0001, 3000.0, T0)  # held at the settlement instant: pays
+    assert p.funding == pytest.approx(-0.0033)
 
 
 async def test_time_stop():
@@ -155,6 +163,39 @@ async def test_gap_reconcile_short_mirror():
     b, p = await _open("short", sl=3030.0, tp=2955.0)
     await b.reconcile_gap("ETHUSDT", [_candle(3000.0, 3010.0, 2954.0)])
     assert p.close_reason == "tp" and p.exit_price == 2955.0
+
+
+async def test_gap_reconcile_entry_minute_checks_sl_only():
+    # opened mid-candle: its high may print before the entry, so TP is ignored; its low may print after, so SL counts
+    b, p = await _open()
+    entry_minute = T0 - 30_000
+    assert await b.reconcile_gap("ETHUSDT", [_candle(3000.0, 3050.0, 2990.0, t=entry_minute)]) == []
+    closed = await b.reconcile_gap("ETHUSDT", [_candle(2960.0, 3000.0, 2960.0, t=entry_minute)])
+    # open 2960 is below SL but printed before the entry: no gap-open fill, SL itself + slippage
+    assert closed == [p] and p.close_reason == "sl" and p.exit_price == pytest.approx(2970.0 * 0.9998)
+    assert p.closed_at == entry_minute + 59_999
+
+
+async def test_gap_reconcile_entry_minute_short_sl():
+    b, p = await _open("short", sl=3030.0, tp=2955.0)
+    entry_minute = T0 - 1
+    assert await b.reconcile_gap("ETHUSDT", [_candle(3000.0, 3020.0, 2900.0, t=entry_minute)]) == []  # TP ignored
+    await b.reconcile_gap("ETHUSDT", [_candle(3000.0, 3031.0, 2990.0, t=entry_minute)])
+    assert p.close_reason == "sl" and p.exit_price == pytest.approx(3030.0 * 1.0002)
+
+
+async def test_gap_reconcile_closes_at_expiry():
+    b, p = await _open()  # expires T0 + 4h
+    quiet = _candle(3000.0, 3001.0, 2999.0, t=T0 + 4 * H - 60_000)
+    after = _candle(3010.0, 3050.0, 2900.0, t=T0 + 4 * H)  # would hit SL and TP, but the position expired first
+    closed = await b.reconcile_gap("ETHUSDT", [quiet, after])
+    assert closed == [p] and p.close_reason == "time" and p.closed_at == p.expires_at
+    assert p.exit_price == pytest.approx(3010.0 * 0.9998)
+    fees = 0.011 * 3000.6 * 0.0005 + 0.011 * p.exit_price * 0.0005
+    assert p.pnl == pytest.approx(0.011 * (p.exit_price - 3000.6) - fees)
+    b, s = await _open("short", sl=3030.0, tp=2955.0)
+    await b.reconcile_gap("ETHUSDT", [_candle(3010.0, 3011.0, 3009.0, t=T0 + 5 * H)])
+    assert s.close_reason == "time" and s.exit_price == pytest.approx(3010.0 * 1.0002)
 
 
 async def test_balance_tracks_pnl_and_load():

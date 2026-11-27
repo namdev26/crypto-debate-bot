@@ -72,7 +72,7 @@ class PaperBroker:
 
     async def on_funding(self, symbol: str, rate: float, mark: float, ts: int) -> None:
         for pos in self._open:
-            if pos.symbol == symbol:
+            if pos.symbol == symbol and pos.opened_at <= ts:
                 amt = pos.qty * mark * rate
                 pos.funding += -amt if pos.side == "long" else amt
 
@@ -90,11 +90,22 @@ class PaperBroker:
 
     async def reconcile_gap(self, symbol: str, candles_1m: list[Candle]) -> list[Position]:
         closed = []
+        s = self.cfg.slippage
         for pos in [p for p in self._open if p.symbol == symbol]:
             for c in candles_1m:
-                if c.open_time < pos.opened_at:
+                if c.open_time + 60_000 <= pos.opened_at:
                     continue
-                hit = self._exit(pos, c.open, c.high, c.low)
+                if c.open_time >= pos.expires_at:  # expired inside the gap: time stop at the first print after
+                    fill = c.open * (1 - s) if pos.side == "long" else c.open * (1 + s)
+                    self._close(pos, fill, pos.expires_at, "time", self.cfg.taker_fee)
+                    closed.append(pos)
+                    break
+                e = pos.entry_price
+                if c.open_time < pos.opened_at:
+                    # entry minute: its open and TP-side extreme may predate the entry, so only the SL range counts
+                    hit = self._exit(pos, e, e, c.low) if pos.side == "long" else self._exit(pos, e, c.high, e)
+                else:
+                    hit = self._exit(pos, c.open, c.high, c.low)
                 if hit:
                     self._close(pos, hit[0], c.close_time, hit[1], hit[2])
                     closed.append(pos)
