@@ -39,7 +39,7 @@ def build_user_prompt(features_text: str, transcript: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
-async def run_debate(features_text: str, runner, cfg: DebateCfg) -> DebateResult:
+async def run_debate(features_text: str, runner, cfg: DebateCfg, prompts: dict[str, str] = SYSTEM_PROMPTS) -> DebateResult:
     t0 = time.monotonic()
     transcript: list[dict] = []
     usage = 0.0
@@ -51,7 +51,7 @@ async def run_debate(features_text: str, runner, cfg: DebateCfg) -> DebateResult
         prompt = build_user_prompt(features_text, transcript)
         model = cfg.role_models.get(role, cfg.model)
         for attempt in range(1, cfg.retries + 2):
-            r = await runner.run(SYSTEM_PROMPTS[role], prompt, _SCHEMAS.get(role, DEBATER_SCHEMA), model,
+            r = await runner.run(prompts[role], prompt, _SCHEMAS.get(role, DEBATER_SCHEMA), model,
                                  cfg.fallback_model, cfg.effort, cfg.timeout_s)
             usage += r.usage_usd
             if r.ok:

@@ -71,3 +71,11 @@ Lưu ý: kill switch chỉ dừng giao dịch, không dừng tiến trình, nên
 - Kết thúc dự kiến: **2026-12-04 23:36**.
 - Dữ liệu chạy thử trước đó được cất ở `data\smoke-2026-11-27\` (không tính vào thống kê).
 - Báo cáo tổng kết: `.venv\Scripts\python -m cdbot.cli report --from 2026-11-27 --to 2026-12-04`
+
+## Thử nghiệm nến 15 phút (chạy song song)
+
+- Thư mục riêng `..\cdbot-15m` (git worktree, nhánh `exp/15m`), dữ liệu riêng trong `data\` của thư mục đó.
+- Cấu hình `config.15m.yaml`: nến 15m/1h, chỉ tranh luận khi có tín hiệu 15m (không tranh luận định kỳ mỗi giờ), tối đa 80 lượt/ngày; các luật rủi ro giống bot chính.
+- Web: http://127.0.0.1:8788. Watchdog riêng: task `cdbot-15m-watchdog`.
+- Cài: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_watchdog.ps1 -TaskName cdbot-15m-watchdog -Config config.15m.yaml -WebPort 8788`
+- Báo cáo: `.venv\Scripts\python -m cdbot.cli --config config.15m.yaml report --from 2026-11-28 --to 2026-12-05`

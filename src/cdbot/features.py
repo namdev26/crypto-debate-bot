@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pandas as pd
 
+from cdbot.config import tf_ms
 from cdbot.market.state import MarketState
 
 
@@ -87,8 +88,10 @@ def _tf_features(candles, swing_lookback: int) -> TfFeatures:
 
 async def build_features(state: MarketState, rest, prev_open_interest: float | None = None,
                          swing_lookback: int = 20) -> Features:
-    c1h = list(state.candles["1h"])  # read fresh: merge_backfill may replace the deque
-    tf = {k: _tf_features(list(state.candles[k]), swing_lookback) for k in ("1h", "4h")}
+    base = next(iter(state.candles))
+    c1h = list(state.candles[base])  # base timeframe; read fresh: merge_backfill may replace the deque
+    tf = {k: _tf_features(list(state.candles[k]), swing_lookback) for k in state.candles}
+    per_day = 86_400_000 // tf_ms(base)
     q = state.quote
     price = (q.bid + q.ask) / 2 if q else c1h[-1].close
     oi = await rest.open_interest(state.symbol)
@@ -102,7 +105,7 @@ async def build_features(state: MarketState, rest, prev_open_interest: float | N
         ts=q.ts if q else c1h[-1].close_time,
         price=price,
         tf=tf,
-        change_24h=(price / c1h[-25].close - 1) * 100 if len(c1h) >= 25 else None,
+        change_24h=(price / c1h[-per_day - 1].close - 1) * 100 if len(c1h) > per_day else None,
         funding_rate=funding,
         next_funding_ms=next_ms,
         open_interest=oi,
@@ -132,8 +135,7 @@ def render_features(f: Features, tick_size: float | None = None) -> str:
         f"book_imbalance(top5): {_fmt(f.book_imbalance, nd=3)}",
         f"spread_bps: {_fmt(f.spread_bps, nd=2)}",
     ]
-    for k in ("1h", "4h"):
-        t = f.tf[k]
+    for k, t in f.tf.items():
         lines += [
             f"[{k}] ema20={p(t.ema20)} ema50={p(t.ema50)} ema200={p(t.ema200)}",
             f"[{k}] rsi14={_fmt(t.rsi14, nd=1)} macd={_fmt(t.macd)} signal={_fmt(t.macd_signal)} atr14={p(t.atr14)}",

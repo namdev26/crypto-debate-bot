@@ -15,13 +15,26 @@ from cdbot.market.state import Event, MarketState, Reconnected
 
 log = logging.getLogger(__name__)
 
-KINDS = ("kline_1h", "kline_4h", "bookTicker", "aggTrade", "markPrice@1s")
-# Binance split USDT-M streams (verified live 2026-11-27): the legacy /stream path now delivers only
-# bookTicker, /public serves bookTicker, /market serves kline/aggTrade/markPrice. Hence two sockets.
-ENDPOINTS = (
-    ("wss://fstream.binance.com/public/stream", ("bookTicker",)),
-    ("wss://fstream.binance.com/market/stream", ("kline_1h", "kline_4h", "aggTrade", "markPrice@1s")),
-)
+def _market_kinds(timeframes) -> tuple[str, ...]:
+    return (*(f"kline_{t}" for t in timeframes), "aggTrade", "markPrice@1s")
+
+
+def _all_kinds(timeframes) -> tuple[str, ...]:
+    m = _market_kinds(timeframes)
+    return (*m[:-2], "bookTicker", *m[-2:])
+
+
+KINDS = _all_kinds(("1h", "4h"))
+
+
+def _endpoints(timeframes):
+    # Binance split USDT-M streams (verified live 2026-11-27): the legacy /stream path now delivers only
+    # bookTicker, /public serves bookTicker, /market serves kline/aggTrade/markPrice. Hence two sockets.
+    return (("wss://fstream.binance.com/public/stream", ("bookTicker",)),
+            ("wss://fstream.binance.com/market/stream", _market_kinds(timeframes)))
+
+
+ENDPOINTS = _endpoints(("1h", "4h"))
 MAX_BACKOFF_S = 60
 ERROR_LOG_EVERY_MS = 60_000  # a bug hit by every message must not flood the log
 
@@ -44,7 +57,7 @@ class MarketStream:
         self.rest = rest
         self.on_event = on_event
         self.cfg = cfg
-        self._endpoints = ((url, KINDS),) if url else ENDPOINTS
+        self._endpoints = ((url, _all_kinds(cfg.timeframes)),) if url else _endpoints(cfg.timeframes)
         self._connect = connect
         self._now_ms = now_ms
         self._sleep = sleep
@@ -52,7 +65,7 @@ class MarketStream:
 
     async def backfill(self) -> None:
         for s in self.symbols:
-            for interval in ("1h", "4h"):
+            for interval in self.cfg.timeframes:
                 self.states[s].merge_backfill(interval, await self.rest.klines(s, interval, limit=self.cfg.backfill_limit))
 
     async def run(self) -> None:
@@ -88,7 +101,7 @@ class MarketStream:
 
     async def _run_endpoint(self, base: str, kinds: tuple[str, ...]) -> None:
         url = base + "?streams=" + "/".join(f"{s.lower()}@{k}" for s in self.symbols for k in kinds)
-        owns_gap = "kline_1h" in kinds  # only the kline/trade socket backfills and reports gaps
+        owns_gap = "aggTrade" in kinds  # only the kline/trade socket backfills and reports gaps
         connected, gap_start, delay = False, None, 1
         while True:
             proactive = False

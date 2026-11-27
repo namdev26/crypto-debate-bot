@@ -167,7 +167,7 @@ const reasonText = r => REASON[r] ? `${REASON[r]} (${r})` : (r || "?");
 const CLOSE = {tp: "chốt lời (TP)", sl: "cắt lỗ (SL)", time: "hết thời hạn"};
 function triggerText(t) {
   if (!t) return "?";
-  if (t === "4h") return "Nến 4h đóng";
+  if (!t.includes(":")) return `Nến ${t} đóng`;
   const [tf, why] = t.split(":");
   const m = {ema_cross: "EMA cắt nhau", swing_break_high: "phá đỉnh", swing_break_low: "phá đáy"};
   if (!why) return t;

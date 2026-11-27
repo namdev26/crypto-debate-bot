@@ -44,9 +44,9 @@ Event = CandleClosed | Trade | QuoteUpdate | Funding | Reconnected
 
 
 class MarketState:
-    def __init__(self, symbol: str, maxlen: int = 600):
+    def __init__(self, symbol: str, maxlen: int = 600, timeframes: tuple[str, str] = ("1h", "4h")):
         self.symbol = symbol
-        self.candles: dict[str, deque[Candle]] = {"1h": deque(maxlen=maxlen), "4h": deque(maxlen=maxlen)}
+        self.candles: dict[str, deque[Candle]] = {k: deque(maxlen=maxlen) for k in timeframes}  # base first
         self.quote: Quote | None = None
         self.last_trade: tuple[float, int] | None = None
         self.mark = 0.0

@@ -61,3 +61,11 @@ def test_blocked_when_position_or_cap_or_stale():
     assert _go(f, n=40) is None
     assert _go(f, stale=True) is None
     assert _go(_f(), "4h", pos=True) is None
+
+
+def test_15m_base_with_unscheduled_1h():
+    cfg = TriggerCfg(rsi_low=30, rsi_high=70, vol_mult=2.0, swing_lookback=20, max_debates_per_day=40, scheduled=False)
+    f = Features("BTCUSDT", 0, 100.0, {"15m": _tf(rsi14=25), "1h": _tf()}, 0.0, 0.0001, 0, 1.0, None, 0.0, 1.0)
+    assert should_debate("BTCUSDT", "1h", f, None, cfg, False, 0, False) == "15m:rsi=25"  # signals still checked
+    quiet = Features("BTCUSDT", 0, 100.0, {"15m": _tf(), "1h": _tf()}, 0.0, 0.0001, 0, 1.0, None, 0.0, 1.0)
+    assert should_debate("BTCUSDT", "1h", quiet, _tf(), cfg, False, 0, False) is None  # no scheduled debate

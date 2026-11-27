@@ -10,8 +10,9 @@ from zoneinfo import ZoneInfo
 
 from cdbot.approval.base import AutoApprover
 from cdbot.broker.paper import PaperBroker
-from cdbot.config import Config
+from cdbot.config import Config, tf_ms
 from cdbot.debate.orchestrator import DebateResult, run_debate
+from cdbot.debate.prompts import system_prompts
 from cdbot.features import build_features, render_features
 from cdbot.market.state import CandleClosed, Funding, MarketState, Reconnected, Trade
 from cdbot.market.stream import MarketStream
@@ -48,7 +49,9 @@ class App:
         self.broker = broker  # None -> PaperBroker built in start(), seeded with realized P&L from the DB
         self.approver = approver or AutoApprover()
         self.stream_factory, self.now_ms, self.root, self._sleep = stream_factory, now_ms, Path(root), sleep
-        self.states = {s: MarketState(s) for s in cfg.symbols}
+        self.states = {s: MarketState(s, timeframes=cfg.market.timeframes) for s in cfg.symbols}
+        self.base, self.high = cfg.market.timeframes
+        self.prompts = system_prompts(self.base, self.high)
         self.ledger = DayLedger(cfg.risk, cfg.tz)
         self.queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
         self.filters = {}
@@ -109,13 +112,13 @@ class App:
 
     def _on_candle(self, ev: CandleClosed) -> None:
         t = ev.candle.close_time
-        if (t + 1) % H4:
-            self.queue.put_nowait((ev.symbol, "1h"))
+        if (t + 1) % tf_ms(self.high):
+            self.queue.put_nowait((ev.symbol, self.base))
             return
-        # 4h boundary: enqueue once, on whichever of the 1h/4h closes arrives second, so features see both
+        # higher-timeframe boundary: enqueue once, on whichever close arrives second, so features see both
         c = self.states[ev.symbol].candles
-        if all(c[i] and c[i][-1].close_time == t for i in ("1h", "4h")):
-            self.queue.put_nowait((ev.symbol, "4h"))
+        if all(c[i] and c[i][-1].close_time == t for i in (self.base, self.high)):
+            self.queue.put_nowait((ev.symbol, self.high))
 
     async def _reconcile(self, ev: Reconnected, retries: int = 0) -> None:
         gap = {"gap_start_ms": ev.gap_start_ms, "gap_end_ms": ev.gap_end_ms}
@@ -181,7 +184,7 @@ class App:
             log.exception("features failed for %s", symbol)
             db.log_event("features_error", symbol, {"error": repr(e)}, self.now_ms())
             return
-        prev, self.prev_1h[symbol], self.last_oi[symbol] = self.prev_1h.get(symbol), f.tf["1h"], f.open_interest
+        prev, self.prev_1h[symbol], self.last_oi[symbol] = self.prev_1h.get(symbol), f.tf[self.base], f.open_interest
 
         now = self.now_ms()
         n = db.count_debates_between(*day_bounds(now, cfg.tz))
@@ -198,7 +201,7 @@ class App:
 
         text = render_features(f, tick_size=self.filters[symbol].tick_size)
         try:
-            res = await run_debate(text, self.runner, cfg.debate)
+            res = await run_debate(text, self.runner, cfg.debate, prompts=self.prompts)
         except Exception as e:
             log.exception("debate crashed for %s", symbol)
             res = DebateResult("failed", None, [], 0, 0.0, f"{type(e).__name__}: {e}")
@@ -207,14 +210,14 @@ class App:
         debate_id = db.insert_debate(
             symbol, now, trigger, text, res.transcript, dataclasses.asdict(res.decision) if res.decision else None,
             res.status, res.error, res.duration_ms, res.usage_usd, (q.bid + q.ask) / 2 if q else f.price,
-            f.tf["1h"].atr14)
+            f.tf[self.base].atr14)
         if res.status != "ok":
             db.log_event("debate_failed", symbol, {"debate_id": debate_id, "error": res.error}, now)
             return
 
         self.ledger.rollover_if_needed(now)
         s = cfg.market.stale_s
-        v = evaluate(res.decision, symbol=symbol, quote=q, atr_1h=f.tf["1h"].atr14, filters=self.filters[symbol],
+        v = evaluate(res.decision, symbol=symbol, quote=q, atr_1h=f.tf[self.base].atr14, filters=self.filters[symbol],
                      open_positions=self.broker.open_positions(), ledger=self.ledger, balance=self.broker.balance(),
                      killed=self.killed, stale=st.is_stale(now, s) or st.quote_stale(now, s), cfg=cfg,
                      debate_id=debate_id)
