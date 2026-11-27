@@ -42,6 +42,7 @@ class TfFeatures:
     vol_ratio: float | None
     swing_high: float | None
     swing_low: float | None
+    close: float  # latest closed candle close; the trigger compares this, not the live quote
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ def _tf_features(candles, swing_lookback: int) -> TfFeatures:
         vol_ratio=float(df["volume"].iloc[-1] / vols.mean()) if len(vols) and vols.mean() > 0 else None,
         swing_high=float(prev["high"].max()) if len(prev) else None,
         swing_low=float(prev["low"].min()) if len(prev) else None,
+        close=float(df["close"].iloc[-1]),
     )
 
 
@@ -135,6 +137,6 @@ def render_features(f: Features, tick_size: float | None = None) -> str:
         lines += [
             f"[{k}] ema20={p(t.ema20)} ema50={p(t.ema50)} ema200={p(t.ema200)}",
             f"[{k}] rsi14={_fmt(t.rsi14, nd=1)} macd={_fmt(t.macd)} signal={_fmt(t.macd_signal)} atr14={p(t.atr14)}",
-            f"[{k}] vol_ratio={_fmt(t.vol_ratio, nd=2)} swing_high={p(t.swing_high)} swing_low={p(t.swing_low)}",
+            f"[{k}] vol_ratio={_fmt(t.vol_ratio, nd=2)} swing_high={p(t.swing_high)} swing_low={p(t.swing_low)} close={p(t.close)}",
         ]
     return "\n".join(lines)

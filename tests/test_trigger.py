@@ -7,7 +7,7 @@ CFG = TriggerCfg(rsi_low=30, rsi_high=70, vol_mult=2.0, swing_lookback=20, max_d
 
 def _tf(**kw):
     d = dict(ema20=100.0, ema50=99.0, ema200=90.0, rsi14=50.0, macd=0.0, macd_signal=0.0, atr14=2.0,
-             vol_ratio=1.0, swing_high=110.0, swing_low=90.0)
+             vol_ratio=1.0, swing_high=110.0, swing_low=90.0, close=100.0)
     return TfFeatures(**{**d, **kw})
 
 
@@ -39,11 +39,20 @@ def test_1h_volume_spike():
 def test_1h_ema_cross():
     assert _go(_f(ema20=98.0, ema50=99.0), prev=_tf(ema20=100.0, ema50=99.0)).startswith("1h:ema")
     assert _go(_f(ema20=98.0, ema50=99.0), prev=_tf(ema20=98.5, ema50=99.0)) is None
+    # previous diff exactly 0, then moves off it
+    assert _go(_f(ema20=100.0, ema50=99.0), prev=_tf(ema20=99.0, ema50=99.0)).startswith("1h:ema")
+    assert _go(_f(ema20=98.0, ema50=99.0), prev=_tf(ema20=99.0, ema50=99.0)).startswith("1h:ema")
 
 
 def test_1h_swing_break():
-    assert _go(_f(price=111.0)).startswith("1h:swing")
-    assert _go(_f(price=89.0)).startswith("1h:swing")
+    assert _go(_f(close=111.0)).startswith("1h:swing")
+    assert _go(_f(close=89.0)).startswith("1h:swing")
+
+
+def test_swing_uses_closed_close_not_live_price():
+    assert _go(_f(price=111.0, close=105.0)) is None  # wicked quote, closed candle did not break
+    assert _go(_f(price=89.0, close=105.0)) is None
+    assert _go(_f(price=100.0, close=111.0)).startswith("1h:swing")  # close broke, quote drifted back
 
 
 def test_blocked_when_position_or_cap_or_stale():

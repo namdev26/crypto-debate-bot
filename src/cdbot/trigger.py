@@ -14,11 +14,11 @@ def should_debate(symbol: str, interval: str, f_now: Features, prev_1h: TfFeatur
     if t.vol_ratio is not None and t.vol_ratio > cfg.vol_mult:
         return f"1h:volume={t.vol_ratio:.1f}x"
     if prev_1h and None not in (t.ema20, t.ema50, prev_1h.ema20, prev_1h.ema50):
-        if (prev_1h.ema20 - prev_1h.ema50) * (t.ema20 - t.ema50) < 0:
+        prev_diff, diff = prev_1h.ema20 - prev_1h.ema50, t.ema20 - t.ema50
+        if prev_diff <= 0 < diff or prev_diff >= 0 > diff:
             return "1h:ema_cross"
-    # price == latest close at candle-close time
-    if t.swing_high is not None and f_now.price > t.swing_high:
+    if t.swing_high is not None and t.close > t.swing_high:
         return "1h:swing_break_high"
-    if t.swing_low is not None and f_now.price < t.swing_low:
+    if t.swing_low is not None and t.close < t.swing_low:
         return "1h:swing_break_low"
     return None

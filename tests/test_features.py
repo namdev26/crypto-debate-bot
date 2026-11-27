@@ -63,6 +63,7 @@ async def test_features_values():
     assert t.swing_high == max(c.high for c in prev)
     assert t.swing_low == min(c.low for c in prev)
     assert t.vol_ratio == pytest.approx(last.volume / (sum(c.volume for c in list(st.candles["1h"])[-21:-1]) / 20))
+    assert t.close == last.close
     assert f.book_imbalance == pytest.approx((4 - 2) / 6)
     assert f.spread_bps == pytest.approx(0.2 / 100.1 * 10000)
     assert f.price == pytest.approx(100.1)
