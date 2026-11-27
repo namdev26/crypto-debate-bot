@@ -1,4 +1,5 @@
-# Restarts the bot when its heartbeat is stale (>180 s) or its process is gone. Run by the cdbot-watchdog task.
+# Restarts the bot when its heartbeat is stale (>180 s) or its process is gone, and keeps the local dashboard
+# (http://127.0.0.1:8787) running. Run by the cdbot-watchdog task.
 # -DryRun: print what would happen, change nothing. -Db / -PidFile / -GraceMinutes: scratch overrides (tests).
 param([switch]$DryRun, [string]$Db, [string]$PidFile, [int]$GraceMinutes = 10)
 
@@ -25,7 +26,28 @@ function Send-Toast($msg) {
     } catch { Write-Log "toast failed: $($_.Exception.Message)" }  # never break the restart
 }
 
+# Created through WMI so the child lives outside the task's job object: the task's 5-min time limit and
+# IgnoreNew must only ever apply to this script. WMI does not pass our PATH; the bot finds claude.exe itself.
+function Start-Hidden($cmd) {
+    $si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = $cmd; CurrentDirectory = $root; ProcessStartupInformation = $si }
+}
+
 Set-Location $root
+
+# dashboard (read-only, stateless): keep one running on 127.0.0.1:8787; independent of the bot checks below
+try {
+    $web = Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object { $_.CommandLine -like '*cdbot.cli*web*' }
+    if (-not $web) {
+        Write-Log "dashboard not running -> starting"
+        if (-not $DryRun) {
+            $w = Start-Hidden "`"$py`" -m cdbot.cli web --port 8787"
+            if ($w.ReturnValue -ne 0) { Write-Log "dashboard start FAILED ($($w.ReturnValue))" } else { Write-Log "dashboard started pid $($w.ProcessId)" }
+        }
+    }
+} catch { Write-Log "dashboard check failed: $($_.Exception.Message)" }  # never block the bot checks
+
 $hbArgs = @('-m', 'cdbot.cli', 'heartbeat-age')
 if ($Db) { $hbArgs += @('--db', $Db) }
 $age = $null  # $null = no heartbeat at all
@@ -76,12 +98,7 @@ if ($bot) {  # running but not beating: hung
 Write-Log "$reason -> starting bot"
 if ($DryRun) { exit 0 }
 
-# Created through WMI so the bot lives outside the task's job object: the task's 5-min time limit and
-# IgnoreNew must only ever apply to this script. WMI does not pass our PATH; the bot finds claude.exe itself.
-$cmd = "`"$py`" -m cdbot.cli run --mode paper"
-$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }  # hidden
-$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-    CommandLine = $cmd; CurrentDirectory = $root; ProcessStartupInformation = $si }
+$r = Start-Hidden "`"$py`" -m cdbot.cli run --mode paper"
 if ($r.ReturnValue -ne 0) { Write-Log "start FAILED, Win32_Process.Create returned $($r.ReturnValue)"; exit 1 }
 Write-Log "started pid $($r.ProcessId)"
 Send-Toast "cdbot restarted ($reason)"

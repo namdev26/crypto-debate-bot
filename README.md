@@ -43,6 +43,8 @@ In tóm tắt ra màn hình và ghi file HTML vào `reports\`. Báo cáo ngày d
 
 Watchdog là Scheduled Task `cdbot-watchdog`, chạy mỗi 5 phút và khi đăng nhập, chỉ khi bạn đang đăng nhập.
 Nếu heartbeat cũ hơn 180 giây hoặc `data\bot.pid` không còn là tiến trình python đang chạy, nó dừng tiến trình treo (nếu có), chạy lại bot ở chế độ ẩn và hiện thông báo (BurntToast nếu có, không thì `msg`).
+Watchdog cũng giữ trang theo dõi luôn chạy ở http://127.0.0.1:8787 (chỉ đọc dữ liệu, chỉ mở được trên máy này). Nếu trang tắt, tối đa 5 phút sau nó tự bật lại. Mở thủ công: `.venv\Scripts\python -m cdbot.cli web`.
+
 Bot đang khỏe thì watchdog không làm gì. Heartbeat còn mới (≤ 180 giây) thì watchdog không bao giờ chạy thêm bot, kể cả khi `data\bot.pid` mất hoặc sai.
 
 - Cài: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_watchdog.ps1`
