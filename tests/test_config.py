@@ -5,7 +5,7 @@ from cdbot.config import load_config
 
 def test_config_defaults():
     c = load_config("config.yaml")
-    assert c.symbols == ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"]
+    assert c.symbols == ["ZECUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT"]
     assert c.paper.initial_balance == 100 and c.paper.taker_fee == 0.0005
     assert c.paper.maker_fee == 0.0002 and c.paper.slippage == 0.0002
     assert c.risk.safety_factor == 0.85 and c.risk.risk_per_trade == 0.40

@@ -1,4 +1,4 @@
-symbols: [BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, BNBUSDT]
+symbols: [ZECUSDT, ETHUSDT, SOLUSDT, XRPUSDT, DOGEUSDT, BNBUSDT]  # BTC dropped 2026-11-28: 0.001 BTC min lot needs SL <= ~0.7 ATR at $0.40 risk
 tz: Asia/Ho_Chi_Minh
 mode: paper
 db_path: data/cdbot.sqlite
